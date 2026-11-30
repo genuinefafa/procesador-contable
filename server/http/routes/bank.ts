@@ -15,7 +15,12 @@ import { BankSheetRepository } from '../../database/repositories/bank-sheet';
 import { BankSilverRepository } from '../../database/repositories/bank-silver';
 import type { BankMovementLine } from '../../database/schema';
 import { toCents } from '../../parsers/icbc-types';
-import { BANK_CATEGORY_LABELS, BANK_CLASS_LABELS } from '../../services/bank-categories';
+import {
+  BANK_CATEGORY_LABELS,
+  BANK_CLASS_LABELS,
+  isBankCategory,
+  isCategoryClassValid,
+} from '../../services/bank-categories';
 import { groupBy, movementKey } from '../../services/bank-classify.service';
 import { movementStatus, runClassification } from '../../services/bank-classify-run.service';
 import { BankParseError } from '../../parsers/icbc-types';
@@ -65,16 +70,25 @@ bankRouter.get('/movements', (c) => {
   const hints = new Map(
     new BankSheetRepository().list().map((h) => [movementKey(h.account, h.transactionNumber), h])
   );
+  // Lines and status belong to the latest version only; replaced versions come bare.
+  const latest = new Map(
+    (versions === 'all' ? new BankRepository().listMovements() : rows).map((m) => [
+      movementKey(m.account, m.transactionNumber),
+      m.version,
+    ])
+  );
   const movements = rows
     .map((m) => {
-      const all: BankMovementLine[] = byKey.get(movementKey(m.account, m.transactionNumber)) ?? [];
+      const key = movementKey(m.account, m.transactionNumber);
+      const superseded = m.version < (latest.get(key) ?? m.version);
+      const all: BankMovementLine[] = superseded ? [] : (byKey.get(key) ?? []);
       // Lines of this version; manual ones of an older version are shown as stale.
       const lines = all.filter((l) => l.version === m.version || l.origin === 'manual');
-      const h = hints.get(movementKey(m.account, m.transactionNumber));
+      const h = hints.get(key);
       return {
         ...m,
         lines,
-        status: movementStatus(m, lines),
+        status: superseded ? ('superseded' as const) : movementStatus(m, lines),
         sheetHint: h
           ? {
               date: h.sheetDate,
@@ -129,6 +143,12 @@ bankRouter.put('/movements/:account/:transactionNumber/lines', async (c) => {
   }
   const silver = new BankSilverRepository();
   for (const l of parsed.data.lines) {
+    if (!isBankCategory(l.category) || !isCategoryClassValid(l.category, l.class)) {
+      return c.json(
+        { success: false, error: `La categoría ${l.category} no admite la clase ${l.class}` },
+        400
+      );
+    }
     if (l.issuedInvoiceId != null && !silver.invoiceExists(l.issuedInvoiceId)) {
       return c.json({ success: false, error: `La factura ${l.issuedInvoiceId} no existe` }, 400);
     }
@@ -181,4 +201,28 @@ bankRouter.post('/classify', (c) => {
     );
   }
   return c.json({ success: true, persisted: true, summary });
+});
+
+// DELETE /api/bank/movements/:account/:transactionNumber/lines: back to automatic
+bankRouter.delete('/movements/:account/:transactionNumber/lines', (c) => {
+  const params = BankLinesParamsSchema.safeParse(c.req.param());
+  if (!params.success) {
+    return c.json(formatZodError(params.error), 400);
+  }
+  const { account, transactionNumber } = params.data;
+  const exists = new BankRepository()
+    .listMovements()
+    .some((m) => m.account === account && m.transactionNumber === transactionNumber);
+  if (!exists) {
+    return c.json({ success: false, error: 'Movimiento no encontrado' }, 404);
+  }
+  new BankSilverRepository().deleteManualLines(account, transactionNumber);
+  const summary = runClassification();
+  const lines = new BankSilverRepository()
+    .listLines()
+    .filter((l) => l.account === account && l.transactionNumber === transactionNumber);
+  if (!summary.persisted) {
+    return c.json({ success: false, persisted: false, summary, lines }, 409);
+  }
+  return c.json({ success: true, persisted: true, lines });
 });

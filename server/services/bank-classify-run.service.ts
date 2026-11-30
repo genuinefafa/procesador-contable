@@ -19,7 +19,7 @@ import {
   type WithholdingStats,
 } from './bank-classify.service.js';
 
-export type MovementStatus = 'classified' | 'pending' | 'stale_manual';
+export type MovementStatus = 'classified' | 'pending' | 'stale_manual' | 'superseded';
 
 export interface ClassifySummary {
   dry: boolean;
@@ -33,13 +33,13 @@ export interface ClassifySummary {
   /** Pending grouped by concept family (top 20). */
   pendingByFamily: Array<{ family: string; count: number; cents: number }>;
   staleManual: Array<{ account: string; transactionNumber: number; version: number }>;
-  /** Movements whose lines do not add up (must be empty). */
   /** Transfers decided with sheet hints: counts by family and via. */
   sheet: Array<{ family: string; via: string; count: number }>;
   /** Refunds (devoluciones) that would have been payroll, by year. */
   refundOverPayrollByYear: Record<string, number>;
   /** Withholding split coverage (certificates). */
   withholdings: WithholdingStats;
+  /** Movements whose automatic lines do not add up (must be empty). */
   mismatches: Array<{ account: string; transactionNumber: number; message: string }>;
   errors: Array<{ account: string; transactionNumber: number; message: string }>;
 }
@@ -67,7 +67,6 @@ export function movementStatus(
 
 type Db = ReturnType<typeof getDb>;
 
-/** Reads and writes happen in one transaction so the recompute sees a consistent state. */
 function sheetCounts(
   items: Array<{ family: string; via: string }>
 ): Array<{ family: string; via: string; count: number }> {
@@ -86,6 +85,7 @@ function refundByYear(items: Array<{ date: string }>): Record<string, number> {
   return out;
 }
 
+/** Reads and writes happen in one transaction so the recompute sees a consistent state. */
 export function runClassification(
   options: { dry?: boolean; rules?: BankRules } = {}
 ): ClassifySummary {

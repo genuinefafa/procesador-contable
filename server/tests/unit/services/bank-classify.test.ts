@@ -296,3 +296,38 @@ describe('FCE without tax id', () => {
     expect(one(m(), ctx({ invoices: [inv(1), inv(2)] }))?.[0]?.issuedInvoiceId).toBeNull();
   });
 });
+
+describe('review fixes', () => {
+  it('starts the FCI position from the opening balance in cents when the first line is manual', () => {
+    const r = buildRules({ fciOpeningBalance: 1000 });
+    const a = mov({ concept: 'DEB SUSCR FCI', amount: -500 });
+    const b = mov({ concept: 'CRED RESC FCI', amount: 1500 });
+    const manualLines = new Map([
+      [movementKey(ACCOUNT, a.transactionNumber), [{ category: 'internos.fci', cents: -50000 }]],
+    ]);
+    const res = classifyMovements([a, b], ctx({ rules: r, manualLines }));
+    expect(
+      res.lines.get(movementKey(ACCOUNT, b.transactionNumber))?.map((l) => [l.category, l.cents])
+    ).toEqual([['internos.fci', 150000]]);
+  });
+
+  it('never keeps a truncated tax id and reads the hint instead', () => {
+    const m = mov({ concept: 'DEBITO INMEDIATO2099999999', amount: -500 });
+    const r = classifyMovements([m], {
+      ...ctx({ rules }),
+      hints: new Map([
+        [
+          movementKey(m.account, m.transactionNumber),
+          { description: 'pago 27-12345678-9', bankDescription: null, cat: null },
+        ],
+      ]),
+    });
+    const lines = r.lines.get(movementKey(m.account, m.transactionNumber))!;
+    expect(lines[0]).toMatchObject({
+      category: 'proveedores.otros',
+      counterpartTaxId: '27123456789',
+    });
+    // without a hint nothing is stored with 10 digits
+    expect(one(m, ctx({ rules }))).toBeUndefined();
+  });
+});

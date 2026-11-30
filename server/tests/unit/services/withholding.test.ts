@@ -191,3 +191,45 @@ describe('payroll rules', () => {
     expect(r.lines.get('A|1')?.[0]).toMatchObject({ class: 'expense', category: 'sueldos' });
   });
 });
+
+describe('review fixes', () => {
+  it('reads dot-grouped amounts without a comma as thousands', () => {
+    const text = certText(9, 'S.I.J.P.', '1.234', '0,00', '1,00', '12,34', 755);
+    expect(parseWithholdingText(text).certificates[0]?.base).toBe(1234);
+  });
+
+  it('links the issued invoice when a certificate-only collection finds it', () => {
+    const certs = parseWithholdingText(TEXT).certificates.map(
+      (c, i) => ({ ...c, id: i + 1 }) as WithholdingCertificate
+    );
+    // ratio 0.825 of the invoice total but the movement date is far from the invoice window
+    const invoice = {
+      id: 7,
+      issueDate: '2025-01-01',
+      invoiceType: 201,
+      pointOfSale: 2,
+      invoiceNumber: 88,
+      receiverDocNumber: AGENT,
+      total: 1210000,
+    } as IssuedInvoice;
+    const m: ClassifiableMovement = {
+      account: 'A',
+      transactionNumber: 1,
+      version: 1,
+      date: '2026-03-10',
+      concept: 'TRANS PAG PROV',
+      amount: 998343.4,
+      counterpartTaxId: AGENT,
+      reason: null,
+    };
+    const r = classifyMovements([m], {
+      rules: EMPTY_RULES,
+      loans: [],
+      invoices: [invoice],
+      withholdings: certs,
+    });
+    const lines = r.lines.get('A|1')!;
+    expect(lines.every((l) => l.issuedInvoiceId === 7)).toBe(true);
+    expect(lines.reduce((s, l) => s + l.cents, 0)).toBe(99834340);
+  });
+});

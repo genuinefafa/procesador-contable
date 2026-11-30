@@ -95,6 +95,20 @@ export class BankSilverRepository {
     });
   }
 
+  /** Back to automatic: removes the manual lines of a movement (the next run recomputes it). */
+  deleteManualLines(account: string, transactionNumber: number): void {
+    this.db
+      .delete(bankMovementLines)
+      .where(
+        and(
+          eq(bankMovementLines.account, account),
+          eq(bankMovementLines.transactionNumber, transactionNumber),
+          eq(bankMovementLines.origin, 'manual')
+        )
+      )
+      .run();
+  }
+
   /** Replaces all the lines of a movement by manual ones. */
   replaceMovementLines(
     account: string,
@@ -115,8 +129,12 @@ export class BankSilverRepository {
   }
 
   /** Idempotent by `operation`: replaces the loan and its installments. */
-  replaceLoan(loan: NewLoan, installments: Array<Omit<NewLoanInstallment, 'loanId'>>): void {
-    this.db.transaction((tx) => {
+  replaceLoan(
+    loan: NewLoan,
+    installments: Array<Omit<NewLoanInstallment, 'loanId'>>
+  ): Array<{ account: string; transactionNumber: number }> {
+    return this.db.transaction((tx) => {
+      const unlinked: Array<{ account: string; transactionNumber: number }> = [];
       const existing = tx.select().from(loans).where(eq(loans.operation, loan.operation)).get();
       if (existing) {
         const ids = tx
@@ -134,6 +152,17 @@ export class BankSilverRepository {
               )
             )
             .run();
+          // Manual lines keep working but lose the link: the caller reports them.
+          unlinked.push(
+            ...tx
+              .select({
+                account: bankMovementLines.account,
+                transactionNumber: bankMovementLines.transactionNumber,
+              })
+              .from(bankMovementLines)
+              .where(inArray(bankMovementLines.loanInstallmentId, ids))
+              .all()
+          );
           tx.update(bankMovementLines)
             .set({ loanInstallmentId: null })
             .where(inArray(bankMovementLines.loanInstallmentId, ids))
@@ -148,6 +177,7 @@ export class BankSilverRepository {
           .values({ ...inst, loanId: created.id })
           .run();
       }
+      return unlinked;
     });
   }
 

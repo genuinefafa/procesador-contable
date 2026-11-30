@@ -47,3 +47,35 @@ export const BANK_CATEGORIES = Object.keys(BANK_CATEGORY_LABELS) as BankCategory
 export function isBankCategory(value: string): value is BankCategory {
   return value in BANK_CATEGORY_LABELS;
 }
+
+/** Classes each category accepts (reversals may flip the sign, so income/expense overlap). */
+export const BANK_CATEGORY_CLASSES: Record<BankCategory, BankLineClass[]> = {
+  'cobros.servicios': ['income'],
+  'cobros.precio_fijo': ['income'],
+  'cobros.subsidios': ['income'],
+  'cobros.otros': ['income'],
+  sueldos: ['expense'],
+  honorarios: ['expense'],
+  'proveedores.infraestructura': ['expense'],
+  'proveedores.comercial': ['expense'],
+  'proveedores.actividades': ['expense'],
+  'proveedores.otros': ['expense'],
+  'impuestos.iva': ['tax_credit', 'expense'],
+  'impuestos.suss': ['expense', 'tax_credit'],
+  'impuestos.ganancias': ['expense', 'tax_credit'],
+  'impuestos.iibb': ['tax_credit', 'expense'],
+  'impuestos.cheque': ['expense'],
+  'impuestos.retenciones': ['tax_credit'],
+  'impuestos.otros': ['expense', 'tax_credit'],
+  'financieros.comisiones': ['expense'],
+  'financieros.intereses': ['expense'],
+  'financieros.rendimiento_fci': ['income'],
+  'internos.fci': ['internal'],
+  'internos.inversion': ['internal'],
+  'internos.prestamo_alta': ['internal'],
+  'internos.prestamo_capital': ['internal'],
+  devoluciones: ['refund'],
+};
+
+export const isCategoryClassValid = (category: BankCategory, cls: BankLineClass): boolean =>
+  BANK_CATEGORY_CLASSES[category].includes(cls);

@@ -17,7 +17,7 @@ export const BankMovementsQuerySchema = z.object({
   /** `all` also returns the versions the bank replaced */
   versions: z.enum(['latest', 'all']).optional(),
   /** Silver status filter */
-  status: z.enum(['classified', 'pending', 'stale_manual']).optional(),
+  status: z.enum(['classified', 'pending', 'stale_manual', 'superseded']).optional(),
 });
 
 export type BankMovementsQuery = z.infer<typeof BankMovementsQuerySchema>;

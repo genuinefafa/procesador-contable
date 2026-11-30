@@ -17,6 +17,11 @@ try {
   console.info(`DB: ${DB_PATH}`);
   const r = importLoansFile(file);
   console.info(`${r.loans} loans, ${r.installments} installments`);
+  for (const u of r.unlinkedManual) {
+    console.warn(
+      `  ! manual lines of ${u.account} #${u.transactionNumber} lost their installment link`
+    );
+  }
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));
   process.exit(1);

@@ -82,20 +82,27 @@ export function validateLoans(loans: LoanInput[]): void {
 export function importLoans(
   input: unknown,
   repo = new BankSilverRepository()
-): { loans: number; installments: number } {
+): {
+  loans: number;
+  installments: number;
+  unlinkedManual: Array<{ account: string; transactionNumber: number }>;
+} {
   const parsed = LoansFileSchema.parse(input);
   validateLoans(parsed.loans);
   let installments = 0;
+  const unlinkedManual: Array<{ account: string; transactionNumber: number }> = [];
   for (const { installments: insts, ...loan } of parsed.loans) {
-    repo.replaceLoan(
-      { ...loan, disbursementTransactionNumber: loan.disbursementTransactionNumber ?? null },
-      insts.map((i) => ({ ...i, transactionNumber: i.transactionNumber ?? null }))
+    unlinkedManual.push(
+      ...repo.replaceLoan(
+        { ...loan, disbursementTransactionNumber: loan.disbursementTransactionNumber ?? null },
+        insts.map((i) => ({ ...i, transactionNumber: i.transactionNumber ?? null }))
+      )
     );
     installments += insts.length;
   }
-  return { loans: parsed.loans.length, installments };
+  return { loans: parsed.loans.length, installments, unlinkedManual };
 }
 
-export function importLoansFile(path: string): { loans: number; installments: number } {
+export function importLoansFile(path: string): ReturnType<typeof importLoans> {
   return importLoans(JSON.parse(readFileSync(path, 'utf-8')));
 }

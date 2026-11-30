@@ -231,4 +231,72 @@ describe('bank silver', () => {
       })
     ).toThrow(/débito/);
   });
+
+  it('rejects a category that does not fit the class', async () => {
+    insertMovement(2, 'TRANSF. MOBILE', -50);
+    const res = await put(2, { lines: [{ class: 'income', category: 'sueldos', amount: -50 }] });
+    expect(res.status).toBe(400);
+  });
+
+  it('goes back to automatic with DELETE', async () => {
+    insertMovement(1, 'MANTENIMIENTO DE CUENTA', -100);
+    await put(1, { lines: [{ class: 'expense', category: 'proveedores.otros', amount: -100 }] });
+    runClassification();
+    const del = await app.request(`/api/bank/movements/${encodeURIComponent(ACCOUNT)}/1/lines`, {
+      method: 'DELETE',
+    });
+    expect(del.status).toBe(200);
+    const row = getRawDb().prepare('SELECT category, origin FROM bank_movement_lines').get() as {
+      category: string;
+      origin: string;
+    };
+    expect(row).toEqual({ category: 'financieros.comisiones', origin: 'rule' });
+    const missing = await app.request(
+      `/api/bank/movements/${encodeURIComponent(ACCOUNT)}/99/lines`,
+      { method: 'DELETE' }
+    );
+    expect(missing.status).toBe(404);
+  });
+
+  it('versions=all: replaced versions come bare and superseded', async () => {
+    insertMovement(1, 'MANTENIMIENTO DE CUENTA', -100);
+    insertMovement(1, 'MANTENIMIENTO DE CUENTA', -100, 2);
+    runClassification();
+    const res = (await (await app.request('/api/bank/movements?versions=all')).json()) as {
+      movements: Array<{ version: number; status: string; lines: unknown[] }>;
+    };
+    const v1 = res.movements.find((m) => m.version === 1)!;
+    const v2 = res.movements.find((m) => m.version === 2)!;
+    expect(v1).toMatchObject({ status: 'superseded', lines: [] });
+    expect(v2.status).toBe('classified');
+    expect(v2.lines).toHaveLength(1);
+  });
+
+  it('reports the manual lines that lose their installment link on a loan reload', async () => {
+    insertMovement(5, 'PAGO CUOTA PRESTAMO', -100);
+    const loan = {
+      account: ACCOUNT,
+      operation: 'op-1',
+      name: 'P',
+      disbursedAt: '2026-01-01',
+      principal: 1,
+      installments: [
+        { number: 1, dueDate: '2026-03-10', transactionNumber: 5, capital: 100, total: 100 },
+      ],
+    };
+    importLoans({ loans: [loan] });
+    const inst = getRawDb().prepare('SELECT id FROM loan_installments').get() as { id: number };
+    await put(5, {
+      lines: [
+        {
+          class: 'internal',
+          category: 'internos.prestamo_capital',
+          amount: -100,
+          loanInstallmentId: inst.id,
+        },
+      ],
+    });
+    const r = importLoans({ loans: [loan] });
+    expect(r.unlinkedManual).toEqual([{ account: ACCOUNT, transactionNumber: 5 }]);
+  });
 });

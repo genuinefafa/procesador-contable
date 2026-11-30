@@ -325,18 +325,23 @@ export function taxIdFromHint(
 // Counterpart tax id
 // -----------------------------------------------------------------------------
 
+/** Only complete tax ids (11 digits) are used; anything else is null so the sheet hint is read. */
 function resolveTaxId(m: ClassifiableMovement, info: ConceptInfo, rules: BankRules): string | null {
-  if (m.counterpartTaxId) return m.counterpartTaxId.replace(/\D/g, '');
+  const complete = (t: string | null | undefined): string | null => {
+    const digits = (t ?? '').replace(/\D/g, '');
+    return digits.length === 11 ? digits : null;
+  };
+  if (m.counterpartTaxId) return complete(m.counterpartTaxId);
   if (info.taxIdDigits) {
-    if (info.taxIdDigits.length >= 11) return info.taxIdDigits;
+    if (info.taxIdDigits.length >= 11) return complete(info.taxIdDigits);
     const known = new Set([
       ...Object.values(rules.accounts),
       ...rules.counterparts.map((c) => c.taxId),
     ]);
     const hits = [...known].filter((t) => t.startsWith(info.taxIdDigits!));
-    return hits.length === 1 ? hits[0]! : info.taxIdDigits;
+    return hits.length === 1 ? complete(hits[0]) : null;
   }
-  if (info.destAccount) return rules.accounts[info.destAccount] ?? null;
+  if (info.destAccount) return complete(rules.accounts[info.destAccount]);
   return null;
 }
 
@@ -442,7 +447,10 @@ export function classifyMovements(
     if (manual) {
       for (const l of manual) {
         if (l.category === 'internos.fci') {
-          fciPosition.set(m.account, (fciPosition.get(m.account) ?? opening(m.account)) - l.cents);
+          fciPosition.set(
+            m.account,
+            (fciPosition.get(m.account) ?? toCents(opening(m.account))) - l.cents
+          );
         }
       }
       continue;
@@ -479,7 +487,7 @@ export function classifyMovements(
     if (!lines && cents > 0 && FCE_CONCEPT_RE.test(concept)) {
       lines =
         invoiceLines(m, cents, taxId, ctx.invoices, used, certs, result.withholdings) ??
-        certificateLines(m, cents, taxId, certs, result.withholdings);
+        certificateLines(m, cents, taxId, certs, result.withholdings, ctx.invoices, used);
     }
 
     // (3) transfers with a sheet hint: the recipient written there is reliable
@@ -745,7 +753,9 @@ function certificateLines(
   cents: number,
   taxId: string | null,
   certs: CertState,
-  stats: WithholdingStats
+  stats: WithholdingStats,
+  invoices: IssuedInvoice[],
+  used: Set<number>
 ): ClassifiedLine[] | null {
   const day = dayNumber(m.date);
   const groups = new Map<string, WithholdingCertificate[]>();
@@ -771,7 +781,7 @@ function certificateLines(
   const best = candidates[0];
   if (!best || (!taxId && candidates.length > 1)) return null;
   const agent = best.list[0]!.agentTaxId;
-  const invoices = [
+  const labels = [
     ...new Set(
       best.list.map(
         (c) =>
@@ -779,20 +789,41 @@ function certificateLines(
       )
     ),
   ];
-  const what = invoices.join(', ');
+  const what = labels.join(', ');
+  // A single invoice that is loaded in issued_invoices: link it instead of rebuilding blindly.
+  const refs = new Set(best.list.map((c) => `${c.invoicePointOfSale}-${c.invoiceNumber}`));
+  const first = best.list[0]!;
+  const linked =
+    refs.size === 1
+      ? invoices.find(
+          (i) =>
+            !used.has(i.id) &&
+            i.receiverDocNumber === agent &&
+            i.pointOfSale === first.invoicePointOfSale &&
+            i.invoiceNumber === first.invoiceNumber
+        )
+      : undefined;
+  if (linked) used.add(linked.id);
   const tax = withholdingLines(best.list, certs, -best.withheld, {
     counterpartTaxId: agent,
-    issuedInvoiceId: null,
+    issuedInvoiceId: linked?.id ?? null,
     what,
   })!;
   stats.split++;
   stats.fromCertificates++;
   return [
-    line(cents + best.withheld, 'income', 'cobros.servicios', 'invoice', {
-      counterpartTaxId: agent,
-      description: what,
-      ruleKey: 'fce:certificates',
-    }),
+    line(
+      cents + best.withheld,
+      'income',
+      linked && linked.invoiceType !== 201 ? 'cobros.otros' : 'cobros.servicios',
+      'invoice',
+      {
+        counterpartTaxId: agent,
+        issuedInvoiceId: linked?.id ?? null,
+        description: what,
+        ruleKey: 'fce:certificates',
+      }
+    ),
     ...tax.lines,
   ];
 }

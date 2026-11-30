@@ -33,7 +33,7 @@ const dayNumber = (iso: string): number => Math.floor(Date.parse(`${iso}T00:00:0
 
 /**
  * Pass 1: same amount to the cent. Pass 2 (what is left): amount within less than $1,
- * same sign (rows typed without cents). Both need a date within +-5 days.
+ * same sign (rows typed without cents: whole-peso rows only). Both need a date within +-5 days.
  * Pairs go from the closest to the farthest (amount difference first in pass 2, then
  * dates): each row is used once and each movement gets one row.
  */
@@ -58,7 +58,10 @@ export function matchSheetRows(
         if (
           pass === 1
             ? diff !== 0
-            : diff === 0 || diff >= 100 || Math.sign(r.cents) !== Math.sign(mc)
+            : diff === 0 ||
+              diff >= 100 ||
+              r.cents % 100 !== 0 ||
+              Math.sign(r.cents) !== Math.sign(mc)
         ) {
           return;
         }

@@ -25,7 +25,9 @@ const TAXES: Array<[RegExp, WithholdingTax]> = [
 
 function amount(text: string | undefined): number | null {
   if (!text) return null;
-  const n = Number(text.includes(',') ? text.replaceAll('.', '').replace(',', '.') : text);
+  // 1.234,56 -> 1234.56; 1.234 (no comma, dot groups of 3) is a thousands separator
+  const plain = /^\d{1,3}(\.\d{3})+$/.test(text) ? text.replaceAll('.', '') : text;
+  const n = Number(plain.includes(',') ? plain.replaceAll('.', '').replace(',', '.') : plain);
   return Number.isFinite(n) ? n : null;
 }
 

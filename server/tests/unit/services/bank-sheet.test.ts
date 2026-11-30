@@ -144,9 +144,10 @@ describe('sheet row matching', () => {
     expect(unmatchedRows).toHaveLength(2);
   });
 
-  it('second pass accepts rows typed without cents, smallest difference first', () => {
+  it('second pass accepts whole-peso rows only, smallest difference first', () => {
     const rows = [
       row('2026-03-10', -102266),
+      row('2026-03-10', -102300),
       row('2026-03-10', -102250),
       row('2026-03-10', 102266),
     ];
@@ -155,9 +156,9 @@ describe('sheet row matching', () => {
     const byTn = Object.fromEntries(
       matches.map((x) => [x.movement.transactionNumber, [x.row.cents, x.pass]])
     );
-    expect(byTn).toEqual({ 1: [-102266, 1], 2: [-102250, 2] });
-    // opposite sign never matches
-    expect(unmatchedRows.map((r) => r.cents)).toEqual([102266]);
+    expect(byTn).toEqual({ 1: [-102266, 1], 2: [-102300, 2] });
+    // a row with cents that is not exact, and the opposite sign, never match
+    expect(unmatchedRows.map((r) => r.cents).sort()).toEqual([-102250, 102266]);
   });
 
   it('second pass rejects differences of $1 or more', () => {
