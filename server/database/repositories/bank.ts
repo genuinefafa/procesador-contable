@@ -44,6 +44,8 @@ function latest(tx: Tx, account: string, transactionNumber: number): BankMovemen
 }
 
 export class BankRepository {
+  constructor(private db: ReturnType<typeof getDb> = getDb()) {}
+
   /** Stores a parsed file. Stored rows are never touched; changed ones get a new version. */
   insertFile(parsed: ParsedBankFile, filename: string, sha256: string): BankImportResult {
     return getDb().transaction((tx) => {
@@ -175,7 +177,7 @@ export class BankRepository {
             AND v.transaction_number = ${bankMovements.transactionNumber})`
       );
     }
-    return getDb()
+    return this.db
       .select()
       .from(bankMovements)
       .where(conditions.length > 0 ? and(...conditions) : undefined)

@@ -77,3 +77,8 @@ export const LoansFileSchema = z.object({ loans: z.array(LoanInputSchema) });
 
 export type LoanInput = z.infer<typeof LoanInputSchema>;
 export type BankLineInput = z.infer<typeof BankLineInputSchema>;
+
+export const BankLinesParamsSchema = z.object({
+  account: z.string().min(1),
+  transactionNumber: z.coerce.number().int().positive(),
+});

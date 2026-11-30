@@ -4,7 +4,11 @@
 
 import { Hono } from 'hono';
 
-import { BankLinesPutSchema, BankMovementsQuerySchema } from '../../contracts/bank';
+import {
+  BankLinesParamsSchema,
+  BankLinesPutSchema,
+  BankMovementsQuerySchema,
+} from '../../contracts/bank';
 import { formatZodError } from '../../contracts';
 import { BankRepository } from '../../database/repositories/bank';
 import { BankSilverRepository } from '../../database/repositories/bank-silver';
@@ -79,8 +83,11 @@ bankRouter.get('/categories', (c) =>
 
 // PUT /api/bank/movements/:account/:transactionNumber/lines (account URL-encoded)
 bankRouter.put('/movements/:account/:transactionNumber/lines', async (c) => {
-  const account = c.req.param('account');
-  const transactionNumber = Number(c.req.param('transactionNumber'));
+  const params = BankLinesParamsSchema.safeParse(c.req.param());
+  if (!params.success) {
+    return c.json(formatZodError(params.error), 400);
+  }
+  const { account, transactionNumber } = params.data;
   const body: unknown = await c.req.json().catch(() => null);
   const parsed = BankLinesPutSchema.safeParse(body);
   if (!parsed.success) {
@@ -102,7 +109,30 @@ bankRouter.put('/movements/:account/:transactionNumber/lines', async (c) => {
       400
     );
   }
-  const lines = new BankSilverRepository().replaceMovementLines(
+  const silver = new BankSilverRepository();
+  for (const l of parsed.data.lines) {
+    if (l.issuedInvoiceId != null && !silver.invoiceExists(l.issuedInvoiceId)) {
+      return c.json({ success: false, error: `La factura ${l.issuedInvoiceId} no existe` }, 400);
+    }
+    if (l.loanInstallmentId != null && !silver.installmentExists(l.loanInstallmentId)) {
+      return c.json({ success: false, error: `La cuota ${l.loanInstallmentId} no existe` }, 400);
+    }
+  }
+  for (const l of parsed.data.lines) {
+    if (
+      l.issuedInvoiceId != null &&
+      silver.linesOfInvoiceElsewhere(l.issuedInvoiceId, account, transactionNumber) > 0
+    ) {
+      return c.json(
+        {
+          success: false,
+          error: `La factura ${l.issuedInvoiceId} ya está vinculada a otro movimiento`,
+        },
+        409
+      );
+    }
+  }
+  const lines = silver.replaceMovementLines(
     account,
     transactionNumber,
     parsed.data.lines.map((l) => ({
@@ -111,7 +141,7 @@ bankRouter.put('/movements/:account/:transactionNumber/lines', async (c) => {
       version: movement.version,
       class: l.class,
       category: l.category,
-      amount: l.amount,
+      amount: toCents(l.amount) / 100,
       counterpartTaxId: l.counterpartTaxId ?? null,
       description: l.description ?? null,
       issuedInvoiceId: l.issuedInvoiceId ?? null,
@@ -126,5 +156,11 @@ bankRouter.put('/movements/:account/:transactionNumber/lines', async (c) => {
 // POST /api/bank/classify
 bankRouter.post('/classify', (c) => {
   const summary = runClassification();
-  return c.json({ success: true, summary });
+  if (!summary.persisted) {
+    return c.json(
+      { success: false, persisted: false, error: 'Hay movimientos cuyas líneas no suman', summary },
+      409
+    );
+  }
+  return c.json({ success: true, persisted: true, summary });
 });

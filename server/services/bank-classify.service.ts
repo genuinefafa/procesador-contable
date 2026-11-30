@@ -58,7 +58,8 @@ export interface BankRules {
   /** Destination account (SSSS/NNNNNNN) -> counterpart tax id. */
   accounts: Record<string, string>;
   counterparts: PrivateRule[];
-  fciOpeningBalance: number;
+  /** Per account, or one number that applies only when there is a single account. */
+  fciOpeningBalance: number | Record<string, number>;
 }
 
 export interface LoanWithInstallments {
@@ -72,6 +73,11 @@ export interface ClassifyContext {
   invoices: IssuedInvoice[];
   /** Invoices already linked to lines the classifier will not regenerate (manual). */
   usedInvoiceIds?: Set<number>;
+  /**
+   * Movements that carry manual lines: not classified, but their `internos.fci` lines
+   * still move the FCI position. Keyed by movementKey.
+   */
+  manualLines?: Map<string, Array<{ category: string; cents: number }>>;
 }
 
 export interface ClassifyResult {
@@ -113,7 +119,7 @@ export function buildRules(input: unknown): BankRules {
   const obj = (input ?? {}) as {
     accounts?: Record<string, string>;
     counterparts?: Array<Record<string, unknown>>;
-    fciOpeningBalance?: number;
+    fciOpeningBalance?: number | Record<string, number>;
   };
   const accounts: Record<string, string> = {};
   for (const [account, taxId] of Object.entries(obj.accounts ?? {})) {
@@ -307,6 +313,14 @@ export function classifyMovements(
 ): ClassifyResult {
   const result: ClassifyResult = { lines: new Map(), pending: [], errors: [] };
   const used = new Set(ctx.usedInvoiceIds ?? []);
+  // transaction_number is consecutive and chronological in both sources (the PDF seed was
+  // numbered backwards preserving order), so ordering by it also orders the FCI position.
+  const accountCount = new Set(movements.map((m) => m.account)).size;
+  const opening = (account: string): number => {
+    const o = ctx.rules.fciOpeningBalance;
+    if (typeof o === 'number') return accountCount === 1 ? o : 0;
+    return o[account] ?? 0;
+  };
   const ordered = [...movements].sort(
     (a, b) => a.account.localeCompare(b.account) || a.transactionNumber - b.transactionNumber
   );
@@ -330,6 +344,15 @@ export function classifyMovements(
   for (const m of ordered) {
     const key = movementKey(m.account, m.transactionNumber);
     const cents = toCents(m.amount);
+    const manual = ctx.manualLines?.get(key);
+    if (manual) {
+      for (const l of manual) {
+        if (l.category === 'internos.fci') {
+          fciPosition.set(m.account, (fciPosition.get(m.account) ?? opening(m.account)) - l.cents);
+        }
+      }
+      continue;
+    }
     const concept = m.concept.toUpperCase().replace(/\s+/g, ' ').trim();
     const info = conceptInfo(m.concept);
     const taxId = resolveTaxId(m, info, ctx.rules);
@@ -379,7 +402,7 @@ export function classifyMovements(
 
     // (4) generic rules
     if (!lines && FCI_RE.test(concept)) {
-      lines = fciLines(m, cents, fciPosition, ctx.rules.fciOpeningBalance);
+      lines = fciLines(m, cents, fciPosition, opening(m.account));
     }
     if (!lines) {
       const rule = GENERIC_RULES.find((r) => r.test.test(concept));
@@ -445,6 +468,7 @@ function invoiceLines(
   const day = dayNumber(m.date);
   const end = monthEnd(m.date);
   let best: { inv: IssuedInvoice; ratioGap: number; dayGap: number } | null = null;
+  let candidates = 0;
   for (const inv of invoices) {
     if (used.has(inv.id) || !inv.total) continue;
     if (taxId && inv.receiverDocNumber !== taxId) continue;
@@ -454,6 +478,7 @@ function invoiceLines(
     if (total <= 0) continue;
     const ratio = cents / total;
     if (ratio < 0.75 || ratio > 1) continue;
+    candidates++;
     const cand = { inv, ratioGap: Math.abs(ratio - FCE_TARGET_RATIO), dayGap: Math.abs(d - day) };
     if (
       !best ||
@@ -463,7 +488,8 @@ function invoiceLines(
       best = cand;
     }
   }
-  if (!best) return null;
+  // Without a tax id the match is a guess: link only when there is a single candidate.
+  if (!best || (!taxId && candidates > 1)) return null;
   const inv = best.inv;
   used.add(inv.id);
   const total = toCents(inv.total!);

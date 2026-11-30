@@ -148,4 +148,87 @@ describe('bank silver', () => {
       .all() as Array<{ category: string; amount: number }>;
     expect(lines.reduce((s, l) => s + Math.round(l.amount * 100), 0)).toBe(-11000);
   });
+
+  it('does not block the recompute on a stale manual and reports persisted', async () => {
+    insertMovement(2, 'TRANSF. MOBILE', -50);
+    insertMovement(3, 'MANTENIMIENTO DE CUENTA', -10);
+    await put(2, { lines: [{ class: 'expense', category: 'sueldos', amount: -50 }] });
+    insertMovement(2, 'TRANSF. MOBILE', -60, 2); // new amount: the manual line no longer adds up
+    const summary = runClassification();
+    expect(summary.staleManual).toHaveLength(1);
+    expect(summary.mismatches).toHaveLength(0);
+    expect(summary.persisted).toBe(true);
+    const res = await app.request('/api/bank/classify', { method: 'POST' });
+    expect(res.status).toBe(200);
+  });
+
+  it('counts loan errors once as pending', () => {
+    insertMovement(5, 'PAGO CUOTA PRESTAMO', -110);
+    getRawDb()
+      .prepare(
+        `INSERT INTO loans (id, account, operation, name, disbursed_at, principal) VALUES (1, ?, 'op', 'P', '2026-01-01', 1)`
+      )
+      .run(ACCOUNT);
+    getRawDb()
+      .prepare(
+        `INSERT INTO loan_installments (loan_id, number, due_date, transaction_number, capital, total) VALUES (1, 1, '2026-03-10', 5, 50, 50)`
+      )
+      .run();
+    const s = runClassification();
+    expect(s.errors).toHaveLength(1);
+    expect(s.pending).toBe(1);
+  });
+
+  it('validates PUT params, references and invoice links', async () => {
+    insertMovement(2, 'TRANSF. MOBILE', -50);
+    insertMovement(3, 'TRANSF. MOBILE', -50);
+    getRawDb()
+      .prepare(
+        `INSERT INTO issued_invoices (id, issue_date, invoice_type, point_of_sale, invoice_number, total) VALUES (1, '2026-03-01', 201, 1, 1, 100)`
+      )
+      .run();
+    const line = (extra: Record<string, unknown>) => ({
+      lines: [{ class: 'income', category: 'cobros.otros', amount: -50.004, ...extra }],
+    });
+    expect((await put(0, line({}))).status).toBe(400);
+    expect((await put(2, line({ issuedInvoiceId: 99 }))).status).toBe(400);
+    expect((await put(2, line({ loanInstallmentId: 99 }))).status).toBe(400);
+    expect((await put(2, line({ issuedInvoiceId: 1 }))).status).toBe(200);
+    expect((await put(3, line({ issuedInvoiceId: 1 }))).status).toBe(409);
+    const stored = getRawDb().prepare('SELECT amount FROM bank_movement_lines').get() as {
+      amount: number;
+    };
+    expect(stored.amount).toBe(-50);
+  });
+
+  it('validates installments per debit across loans', () => {
+    insertMovement(7, 'PAGO CUOTA PRESTAMO', -100);
+    const base = {
+      account: ACCOUNT,
+      name: 'P',
+      disbursedAt: '2026-01-01',
+      principal: 1,
+    };
+    const inst = (capital: number) => ({
+      number: 1,
+      dueDate: '2026-03-10',
+      transactionNumber: 7,
+      capital,
+      total: capital,
+    });
+    importLoans({
+      loans: [
+        { ...base, operation: 'a', installments: [inst(60)] },
+        { ...base, operation: 'b', installments: [inst(40)] },
+      ],
+    });
+    expect(() =>
+      importLoans({
+        loans: [
+          { ...base, operation: 'a', installments: [inst(60)] },
+          { ...base, operation: 'b', installments: [inst(30)] },
+        ],
+      })
+    ).toThrow(/débito/);
+  });
 });

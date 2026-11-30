@@ -33,5 +33,6 @@ for (const f of s.pendingByFamily) {
 console.info(`\nStale manual: ${s.staleManual.length}`);
 for (const e of s.errors) console.info(`  ! #${e.transactionNumber}: ${e.message}`);
 console.info(`Sum mismatches: ${s.mismatches.length}`);
+console.info(`Persisted: ${s.persisted}`);
 for (const e of s.mismatches) console.info(`  ! #${e.transactionNumber}: ${e.message}`);
 process.exit(s.mismatches.length > 0 ? 1 : 0);

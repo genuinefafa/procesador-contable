@@ -28,9 +28,8 @@ function bronzeAmount(account: string, transactionNumber: number): number | null
   return row ? row.amount : null;
 }
 
-/** total = sum of components (to the cent) and = the bronze debit when loaded. */
-export function validateLoan(loan: LoanInput): void {
-  const totalByTx = new Map<number, number>();
+/** total = sum of components (to the cent), per installment. */
+function validateInstallments(loan: LoanInput): void {
   for (const i of loan.installments) {
     const sum =
       toCents(i.capital) +
@@ -45,15 +44,36 @@ export function validateLoan(loan: LoanInput): void {
         `${loan.operation} cuota ${i.number}: el total ${i.total} no coincide con la suma de componentes ${sum / 100}`
       );
     }
-    if (i.transactionNumber != null) {
-      totalByTx.set(i.transactionNumber, (totalByTx.get(i.transactionNumber) ?? 0) + sum);
+  }
+}
+
+/**
+ * Installments (of every loan in the file) that share a debit must add up to it:
+ * validated per transaction, not per loan.
+ */
+export function validateLoans(loans: LoanInput[]): void {
+  const byTx = new Map<string, { account: string; tx: number; cents: number; ops: Set<string> }>();
+  for (const loan of loans) {
+    validateInstallments(loan);
+    for (const i of loan.installments) {
+      if (i.transactionNumber == null) continue;
+      const k = `${loan.account}|${i.transactionNumber}`;
+      const e = byTx.get(k) ?? {
+        account: loan.account,
+        tx: i.transactionNumber,
+        cents: 0,
+        ops: new Set(),
+      };
+      e.cents += toCents(i.total);
+      e.ops.add(loan.operation);
+      byTx.set(k, e);
     }
   }
-  for (const [tx, sum] of totalByTx) {
-    const amount = bronzeAmount(loan.account, tx);
-    if (amount !== null && -toCents(amount) !== sum) {
+  for (const e of byTx.values()) {
+    const amount = bronzeAmount(e.account, e.tx);
+    if (amount !== null && -toCents(amount) !== e.cents) {
       throw new LoanValidationError(
-        `${loan.operation}: el débito ${tx} es ${amount} y las cuotas suman ${sum / 100}`
+        `${[...e.ops].join(', ')}: el débito ${e.tx} es ${amount} y las cuotas suman ${e.cents / 100}`
       );
     }
   }
@@ -64,7 +84,7 @@ export function importLoans(
   repo = new BankSilverRepository()
 ): { loans: number; installments: number } {
   const parsed = LoansFileSchema.parse(input);
-  for (const l of parsed.loans) validateLoan(l);
+  validateLoans(parsed.loans);
   let installments = 0;
   for (const { installments: insts, ...loan } of parsed.loans) {
     repo.replaceLoan(

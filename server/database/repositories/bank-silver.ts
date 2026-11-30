@@ -18,12 +18,45 @@ import {
 import type { LoanWithInstallments } from '../../services/bank-classify.service.js';
 
 export class BankSilverRepository {
+  /** Pass a transaction to read and write in the same one. */
+  constructor(private db: ReturnType<typeof getDb> = getDb()) {}
+
+  invoiceExists(id: number): boolean {
+    return !!this.db
+      .select({ id: issuedInvoices.id })
+      .from(issuedInvoices)
+      .where(eq(issuedInvoices.id, id))
+      .get();
+  }
+
+  installmentExists(id: number): boolean {
+    return !!this.db
+      .select({ id: loanInstallments.id })
+      .from(loanInstallments)
+      .where(eq(loanInstallments.id, id))
+      .get();
+  }
+
+  /** Lines of any other movement (automatic or manual) linked to the invoice. */
+  linesOfInvoiceElsewhere(invoiceId: number, account: string, transactionNumber: number): number {
+    return this.db
+      .select()
+      .from(bankMovementLines)
+      .where(
+        and(
+          eq(bankMovementLines.issuedInvoiceId, invoiceId),
+          sql`NOT (${bankMovementLines.account} = ${account} AND ${bankMovementLines.transactionNumber} = ${transactionNumber})`
+        )
+      )
+      .all().length;
+  }
+
   listLines(): BankMovementLine[] {
-    return getDb().select().from(bankMovementLines).orderBy(asc(bankMovementLines.id)).all();
+    return this.db.select().from(bankMovementLines).orderBy(asc(bankMovementLines.id)).all();
   }
 
   listManualLines(): BankMovementLine[] {
-    return getDb()
+    return this.db
       .select()
       .from(bankMovementLines)
       .where(eq(bankMovementLines.origin, 'manual'))
@@ -31,11 +64,11 @@ export class BankSilverRepository {
   }
 
   listIssuedInvoices(): IssuedInvoice[] {
-    return getDb().select().from(issuedInvoices).all();
+    return this.db.select().from(issuedInvoices).all();
   }
 
   listLoans(): LoanWithInstallments[] {
-    const db = getDb();
+    const db = this.db;
     return db
       .select()
       .from(loans)
@@ -53,7 +86,7 @@ export class BankSilverRepository {
 
   /** Replaces every automatic line; manual ones stay. */
   replaceAutoLines(lines: NewBankMovementLine[]): void {
-    getDb().transaction((tx) => {
+    this.db.transaction((tx) => {
       tx.delete(bankMovementLines).where(ne(bankMovementLines.origin, 'manual')).run();
       for (let i = 0; i < lines.length; i += 200) {
         const chunk = lines.slice(i, i + 200);
@@ -68,7 +101,7 @@ export class BankSilverRepository {
     transactionNumber: number,
     lines: NewBankMovementLine[]
   ): BankMovementLine[] {
-    return getDb().transaction((tx) => {
+    return this.db.transaction((tx) => {
       tx.delete(bankMovementLines)
         .where(
           and(
@@ -83,7 +116,7 @@ export class BankSilverRepository {
 
   /** Idempotent by `operation`: replaces the loan and its installments. */
   replaceLoan(loan: NewLoan, installments: Array<Omit<NewLoanInstallment, 'loanId'>>): void {
-    getDb().transaction((tx) => {
+    this.db.transaction((tx) => {
       const existing = tx.select().from(loans).where(eq(loans.operation, loan.operation)).get();
       if (existing) {
         const ids = tx
@@ -120,7 +153,7 @@ export class BankSilverRepository {
 
   countLines(): number {
     return (
-      getDb()
+      this.db
         .select({ n: sql<number>`count(*)` })
         .from(bankMovementLines)
         .get()?.n ?? 0

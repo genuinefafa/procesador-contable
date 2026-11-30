@@ -261,4 +261,38 @@ describe('FCI', () => {
     ]);
     expect(sum(lines)).toBe(110000);
   });
+
+  it('feeds the position from manual FCI lines and supports per-account openings', () => {
+    const a = mov({ concept: 'DEB SUSCR FCI', amount: -1000 });
+    const b = mov({ concept: 'CRED RESC FCI', amount: 1100 });
+    const manualLines = new Map([
+      [movementKey(ACCOUNT, a.transactionNumber), [{ category: 'internos.fci', cents: -100000 }]],
+    ]);
+    const res = classifyMovements([a, b], ctx({ manualLines }));
+    expect(res.lines.has(movementKey(ACCOUNT, a.transactionNumber))).toBe(false);
+    expect(res.lines.get(movementKey(ACCOUNT, b.transactionNumber))?.map((l) => l.cents)).toEqual([
+      100000, 10000,
+    ]);
+    const r = buildRules({ fciOpeningBalance: { [ACCOUNT]: 1100 } });
+    const c = mov({ concept: 'CRED RESC FCI', amount: 1100 });
+    expect(one(c, ctx({ rules: r }))).toHaveLength(1);
+  });
+});
+
+describe('FCE without tax id', () => {
+  it('links only when there is a single candidate', () => {
+    const inv = (id: number): IssuedInvoice =>
+      ({
+        id,
+        issueDate: '2026-03-01',
+        invoiceType: 201,
+        pointOfSale: 1,
+        invoiceNumber: id,
+        receiverDocNumber: `3012345678${id}`,
+        total: 1000,
+      }) as IssuedInvoice;
+    const m = () => mov({ concept: 'TRANS PAG PROV', amount: 824 });
+    expect(one(m(), ctx({ invoices: [inv(1)] }))?.[0]?.issuedInvoiceId).toBe(1);
+    expect(one(m(), ctx({ invoices: [inv(1), inv(2)] }))?.[0]?.issuedInvoiceId).toBeNull();
+  });
 });

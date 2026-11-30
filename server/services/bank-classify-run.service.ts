@@ -3,6 +3,7 @@
  * ones and builds the coverage summary. Shared by the script and the API.
  */
 
+import { getDb } from '../database/db.js';
 import { BankRepository } from '../database/repositories/bank.js';
 import { BankSilverRepository } from '../database/repositories/bank-silver.js';
 import type { BankMovement, BankMovementLine, NewBankMovementLine } from '../database/schema.js';
@@ -19,6 +20,8 @@ export type MovementStatus = 'classified' | 'pending' | 'stale_manual';
 
 export interface ClassifySummary {
   dry: boolean;
+  /** Automatic lines were written (false for dry runs and when sums do not match). */
+  persisted: boolean;
   movements: number;
   classified: number;
   pending: number;
@@ -53,25 +56,35 @@ export function movementStatus(
   return manualStale ? 'stale_manual' : 'classified';
 }
 
+type Db = ReturnType<typeof getDb>;
+
+/** Reads and writes happen in one transaction so the recompute sees a consistent state. */
 export function runClassification(
   options: { dry?: boolean; rules?: BankRules } = {}
 ): ClassifySummary {
+  return getDb().transaction((tx) => classifyIn(tx as unknown as Db, options));
+}
+
+function classifyIn(db: Db, options: { dry?: boolean; rules?: BankRules }): ClassifySummary {
   const dry = options.dry ?? false;
   const rules = options.rules ?? loadBankRules();
-  const bank = new BankRepository();
-  const silver = new BankSilverRepository();
+  const bank = new BankRepository(db);
+  const silver = new BankSilverRepository(db);
 
   const movements = bank.listMovements();
   const manual = silver.listManualLines();
-  const manualKeys = new Set(manual.map((l) => movementKey(l.account, l.transactionNumber)));
   const usedInvoiceIds = new Set(
     manual.flatMap((l) => (l.issuedInvoiceId ? [l.issuedInvoiceId] : []))
   );
 
-  const auto = movements.filter(
-    (m) => !manualKeys.has(movementKey(m.account, m.transactionNumber))
+  const manualLinesByKey = new Map(
+    [...groupBy(manual, (l) => movementKey(l.account, l.transactionNumber))].map(([k, ls]) => [
+      k,
+      ls.map((l) => ({ category: l.category, cents: Math.round(l.amount * 100) })),
+    ])
   );
-  const result = classifyMovements(auto.map(toClassifiable), {
+  const result = classifyMovements(movements.map(toClassifiable), {
+    manualLines: manualLinesByKey,
     rules,
     loans: silver.listLoans(),
     invoices: silver.listIssuedInvoices(),
@@ -80,6 +93,7 @@ export function runClassification(
 
   const summary: ClassifySummary = {
     dry,
+    persisted: false,
     movements: movements.length,
     classified: 0,
     pending: 0,
@@ -115,14 +129,6 @@ export function runClassification(
           account: m.account,
           transactionNumber: m.transactionNumber,
           version: m.version,
-        });
-      }
-      const sum = manualLines.reduce((s, l) => s + Math.round(l.amount * 100), 0);
-      if (sum !== Math.round(m.amount * 100)) {
-        summary.mismatches.push({
-          account: m.account,
-          transactionNumber: m.transactionNumber,
-          message: 'Las líneas manuales no suman el importe',
         });
       }
       for (const l of manualLines) add(year, l.class, Math.round(l.amount * 100));
@@ -161,9 +167,7 @@ export function runClassification(
     }
   }
 
-  // Loan errors and rule-less movements both count as pending.
-  const errorKeys = new Set(summary.errors.map((e) => movementKey(e.account, e.transactionNumber)));
-  summary.pending += errorKeys.size;
+  // Loan errors are already counted as pending above (they have no lines).
   for (const p of result.pending) {
     const f = families.get(p.family) ?? { count: 0, cents: 0 };
     f.count++;
@@ -175,6 +179,9 @@ export function runClassification(
     .sort((a, b) => b.count - a.count)
     .slice(0, 20);
 
-  if (!dry && summary.mismatches.length === 0) silver.replaceAutoLines(toInsert);
+  if (!dry && summary.mismatches.length === 0) {
+    silver.replaceAutoLines(toInsert);
+    summary.persisted = true;
+  }
   return summary;
 }
