@@ -1,0 +1,29 @@
+{
+  "loans": [
+    {
+      "account": "0001/00000001/01",
+      "operation": "ejemplo-2026",
+      "name": "Préstamo de ejemplo",
+      "disbursedAt": "2026-01-15",
+      "principal": 1000000,
+      "disbursementTransactionNumber": 10,
+      "estimated": false,
+      "installments": [
+        {
+          "number": 1,
+          "dueDate": "2026-02-15",
+          "transactionNumber": 20,
+          "capital": 80000,
+          "interest": 12000,
+          "vat": 2520,
+          "vatExtra": 0,
+          "stampTax": 100,
+          "penalty": 0,
+          "penaltyVat": 0,
+          "total": 94620,
+          "estimated": false
+        }
+      ]
+    }
+  ]
+}

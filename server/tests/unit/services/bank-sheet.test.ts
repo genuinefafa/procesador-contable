@@ -1,0 +1,183 @@
+/**
+ * Sheet hints: matching to bronze and use in the transfer classifier. Fictitious data.
+ */
+
+import { describe, it, expect } from 'vitest';
+import {
+  buildRules,
+  classifyMovements,
+  movementKey,
+  taxIdFromHint,
+  type ClassifiableMovement,
+  type SheetHintInput,
+} from '../../../services/bank-classify.service.js';
+import { matchSheetRows, type SheetRow } from '../../../services/bank-sheet.service.js';
+
+const ACCOUNT = '0001/00000001/01';
+let n = 0;
+const mov = (over: Partial<ClassifiableMovement> = {}): ClassifiableMovement => ({
+  account: ACCOUNT,
+  transactionNumber: ++n,
+  version: 1,
+  date: '2026-03-10',
+  concept: 'DEBITO TRANSF CONNECTION BA',
+  amount: -1000,
+  counterpartTaxId: null,
+  reason: null,
+  ...over,
+});
+
+const rules = buildRules({
+  counterparts: [
+    { taxId: '20123456789', class: 'expense', category: 'sueldos' },
+    { taxId: '27123456789', class: 'expense', category: 'honorarios' },
+  ],
+  aliases: { fa: '20123456789', 'fer ejemplo': '27123456789', fer: '27123456789' },
+});
+
+const hint = (over: Partial<SheetHintInput>): SheetHintInput => ({
+  description: null,
+  bankDescription: null,
+  cat: null,
+  ...over,
+});
+
+function run(m: ClassifiableMovement, h: SheetHintInput) {
+  const r = classifyMovements([m], {
+    rules,
+    loans: [],
+    invoices: [],
+    hints: new Map([[movementKey(m.account, m.transactionNumber), h]]),
+  });
+  return { lines: r.lines.get(movementKey(m.account, m.transactionNumber)), r };
+}
+
+describe('tax id from a hint', () => {
+  it('prefers an 11 digit tax id, then aliases as whole words, longest first', () => {
+    expect(taxIdFromHint('pago a 27-12345678-9 junio', rules)).toEqual({
+      taxId: '27123456789',
+      via: 'cuit',
+    });
+    expect(taxIdFromHint('Transf a FA mes 3', rules)).toEqual({
+      taxId: '20123456789',
+      via: 'alias',
+    });
+    expect(taxIdFromHint('fafa fernando', rules)).toBeNull(); // "fa" and "fer" inside words
+    expect(taxIdFromHint('fer ejemplo y fa', rules)?.taxId).toBe('27123456789');
+  });
+});
+
+describe('transfers with a sheet hint', () => {
+  it('gets the tax id from the alias and the category from the private rule', () => {
+    const { lines } = run(mov(), hint({ description: 'Sueldo marzo FA' }));
+    expect(lines?.[0]).toMatchObject({
+      category: 'sueldos',
+      counterpartTaxId: '20123456789',
+      origin: 'sheet',
+    });
+  });
+
+  it('a refund overrides the private rule', () => {
+    const { lines, r } = run(mov(), hint({ description: 'Retorno de gastos FA' }));
+    expect(lines?.[0]).toMatchObject({
+      class: 'refund',
+      category: 'devoluciones',
+      counterpartTaxId: '20123456789',
+      origin: 'sheet',
+    });
+    expect(r.refundOverPayroll).toHaveLength(1);
+  });
+
+  it('a refund also wins when the movement already has a tax id', () => {
+    const m = mov({ counterpartTaxId: '20123456789' });
+    expect(run(m, hint({ bankDescription: 'devolución' })).lines?.[0]?.category).toBe(
+      'devoluciones'
+    );
+  });
+
+  it('falls back to the sheet category without a recipient, else stays pending', () => {
+    expect(run(mov(), hint({ description: 'algo', cat: 'Inf' })).lines?.[0]).toMatchObject({
+      category: 'proveedores.infraestructura',
+      origin: 'sheet',
+    });
+    expect(run(mov(), hint({ description: 'algo', cat: 'zzz' })).lines).toBeUndefined();
+  });
+
+  it('ignores hints on non-transfer movements', () => {
+    const m = mov({ concept: 'MANTENIMIENTO DE CUENTA' });
+    expect(run(m, hint({ cat: 'inf' })).lines?.[0]?.category).toBe('financieros.comisiones');
+  });
+});
+
+describe('sheet row matching', () => {
+  const row = (date: string, cents: number): SheetRow => ({
+    date,
+    cents,
+    description: null,
+    bankDescription: null,
+    cat: null,
+  });
+  const m = (tn: number, date: string, amount: number) => ({
+    account: ACCOUNT,
+    transactionNumber: tn,
+    date,
+    amount,
+  });
+
+  it('uses each row once, one row per movement, closest date first', () => {
+    const rows = [row('2026-03-10', -100000), row('2026-03-14', -100000)];
+    const movs = [m(1, '2026-03-12', -1000), m(2, '2026-03-14', -1000), m(3, '2026-03-20', -1000)];
+    const { matches, unmatchedRows } = matchSheetRows(rows, movs);
+    expect(matches.map((x) => [x.movement.transactionNumber, x.row.date])).toEqual([
+      [2, '2026-03-14'],
+      [1, '2026-03-10'],
+    ]);
+    expect(unmatchedRows).toHaveLength(0);
+  });
+
+  it('requires the exact amount and at most 5 days', () => {
+    const { matches, unmatchedRows } = matchSheetRows(
+      [row('2026-03-01', -100001), row('2026-03-01', -100000)],
+      [m(1, '2026-03-07', -1000)]
+    );
+    expect(matches).toHaveLength(0);
+    expect(unmatchedRows).toHaveLength(2);
+  });
+
+  it('second pass accepts whole-peso rows only, smallest difference first', () => {
+    const rows = [
+      row('2026-03-10', -102266),
+      row('2026-03-10', -102300),
+      row('2026-03-10', -102250),
+      row('2026-03-10', 102266),
+    ];
+    const movs = [m(1, '2026-03-10', -1022.66), m(2, '2026-03-12', -1022.7)];
+    const { matches, unmatchedRows } = matchSheetRows(rows, movs);
+    const byTn = Object.fromEntries(
+      matches.map((x) => [x.movement.transactionNumber, [x.row.cents, x.pass]])
+    );
+    expect(byTn).toEqual({ 1: [-102266, 1], 2: [-102300, 2] });
+    // a row with cents that is not exact, and the opposite sign, never match
+    expect(unmatchedRows.map((r) => r.cents).sort()).toEqual([-102250, 102266]);
+  });
+
+  it('second pass rejects differences of $1 or more', () => {
+    const { matches } = matchSheetRows([row('2026-03-10', -102300)], [m(1, '2026-03-10', -1022)]);
+    expect(matches).toHaveLength(0);
+  });
+});
+
+describe('confidence', () => {
+  it('is low only for lines decided by the sheet category', () => {
+    const byCat = run(mov(), hint({ description: 'algo', cat: 'inf' })).lines?.[0];
+    expect(byCat).toMatchObject({ ruleKey: 'sheet:cat:inf', confidence: 'low' });
+    expect(run(mov(), hint({ description: 'pago FA' })).lines?.[0]?.confidence).toBe('high');
+    expect(run(mov(), hint({ description: 'retiro FA' })).lines?.[0]?.confidence).toBe('high');
+    const generic = classifyMovements([mov({ concept: 'MANTENIMIENTO DE CUENTA' })], {
+      rules,
+      loans: [],
+      invoices: [],
+    });
+    expect([...generic.lines.values()][0]?.[0]?.confidence).toBe('high');
+  });
+});

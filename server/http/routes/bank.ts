@@ -4,9 +4,25 @@
 
 import { Hono } from 'hono';
 
-import { BankMovementsQuerySchema } from '../../contracts/bank';
+import {
+  BankLinesParamsSchema,
+  BankLinesPutSchema,
+  BankMovementsQuerySchema,
+} from '../../contracts/bank';
 import { formatZodError } from '../../contracts';
 import { BankRepository } from '../../database/repositories/bank';
+import { BankSheetRepository } from '../../database/repositories/bank-sheet';
+import { BankSilverRepository } from '../../database/repositories/bank-silver';
+import type { BankMovementLine } from '../../database/schema';
+import { toCents } from '../../parsers/icbc-types';
+import {
+  BANK_CATEGORY_LABELS,
+  BANK_CLASS_LABELS,
+  isBankCategory,
+  isCategoryClassValid,
+} from '../../services/bank-categories';
+import { groupBy, movementKey } from '../../services/bank-classify.service';
+import { movementStatus, runClassification } from '../../services/bank-classify-run.service';
 import { BankParseError } from '../../parsers/icbc-types';
 import { BankImportService } from '../../services/bank-import.service';
 
@@ -37,16 +53,176 @@ bankRouter.get('/imports', (c) => {
   return c.json({ success: true, count: imports.length, imports });
 });
 
-// GET /api/bank/movements?from=&to=&source=&importId=&versions=latest|all
+// GET /api/bank/movements?from=&to=&source=&importId=&versions=latest|all&status=
 bankRouter.get('/movements', (c) => {
   const parsed = BankMovementsQuerySchema.safeParse(c.req.query());
   if (!parsed.success) {
     return c.json(formatZodError(parsed.error), 400);
   }
-  const { versions, ...filters } = parsed.data;
-  const movements = new BankRepository().listMovements({
+  const { versions, status, ...filters } = parsed.data;
+  const rows = new BankRepository().listMovements({
     ...filters,
     allVersions: versions === 'all',
   });
+  const byKey = groupBy(new BankSilverRepository().listLines(), (l) =>
+    movementKey(l.account, l.transactionNumber)
+  );
+  const hints = new Map(
+    new BankSheetRepository().list().map((h) => [movementKey(h.account, h.transactionNumber), h])
+  );
+  // Lines and status belong to the latest version only; replaced versions come bare.
+  const latest = new Map(
+    (versions === 'all' ? new BankRepository().listMovements() : rows).map((m) => [
+      movementKey(m.account, m.transactionNumber),
+      m.version,
+    ])
+  );
+  const movements = rows
+    .map((m) => {
+      const key = movementKey(m.account, m.transactionNumber);
+      const superseded = m.version < (latest.get(key) ?? m.version);
+      const all: BankMovementLine[] = superseded ? [] : (byKey.get(key) ?? []);
+      // Lines of this version; manual ones of an older version are shown as stale.
+      const lines = all.filter((l) => l.version === m.version || l.origin === 'manual');
+      const h = hints.get(key);
+      return {
+        ...m,
+        lines,
+        status: superseded ? ('superseded' as const) : movementStatus(m, lines),
+        sheetHint: h
+          ? {
+              date: h.sheetDate,
+              description: h.sheetDescription,
+              bankDescription: h.sheetBankDescription,
+              cat: h.sheetCat,
+              amount: h.sheetAmount,
+            }
+          : null,
+      };
+    })
+    .filter((m) => !status || m.status === status);
   return c.json({ success: true, count: movements.length, movements });
+});
+
+// GET /api/bank/categories
+bankRouter.get('/categories', (c) =>
+  c.json({
+    success: true,
+    classes: Object.entries(BANK_CLASS_LABELS).map(([key, label]) => ({ key, label })),
+    categories: Object.entries(BANK_CATEGORY_LABELS).map(([key, label]) => ({ key, label })),
+  })
+);
+
+// PUT /api/bank/movements/:account/:transactionNumber/lines (account URL-encoded)
+bankRouter.put('/movements/:account/:transactionNumber/lines', async (c) => {
+  const params = BankLinesParamsSchema.safeParse(c.req.param());
+  if (!params.success) {
+    return c.json(formatZodError(params.error), 400);
+  }
+  const { account, transactionNumber } = params.data;
+  const body: unknown = await c.req.json().catch(() => null);
+  const parsed = BankLinesPutSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(formatZodError(parsed.error), 400);
+  }
+  const movement = new BankRepository()
+    .listMovements()
+    .find((m) => m.account === account && m.transactionNumber === transactionNumber);
+  if (!movement) {
+    return c.json({ success: false, error: 'Movimiento no encontrado' }, 404);
+  }
+  const sum = parsed.data.lines.reduce((s, l) => s + toCents(l.amount), 0);
+  if (sum !== toCents(movement.amount)) {
+    return c.json(
+      {
+        success: false,
+        error: `Las líneas suman ${sum / 100} y el movimiento ${movement.amount}`,
+      },
+      400
+    );
+  }
+  const silver = new BankSilverRepository();
+  for (const l of parsed.data.lines) {
+    if (!isBankCategory(l.category) || !isCategoryClassValid(l.category, l.class)) {
+      return c.json(
+        { success: false, error: `La categoría ${l.category} no admite la clase ${l.class}` },
+        400
+      );
+    }
+    if (l.issuedInvoiceId != null && !silver.invoiceExists(l.issuedInvoiceId)) {
+      return c.json({ success: false, error: `La factura ${l.issuedInvoiceId} no existe` }, 400);
+    }
+    if (l.loanInstallmentId != null && !silver.installmentExists(l.loanInstallmentId)) {
+      return c.json({ success: false, error: `La cuota ${l.loanInstallmentId} no existe` }, 400);
+    }
+  }
+  for (const l of parsed.data.lines) {
+    if (
+      l.issuedInvoiceId != null &&
+      silver.linesOfInvoiceElsewhere(l.issuedInvoiceId, account, transactionNumber) > 0
+    ) {
+      return c.json(
+        {
+          success: false,
+          error: `La factura ${l.issuedInvoiceId} ya está vinculada a otro movimiento`,
+        },
+        409
+      );
+    }
+  }
+  const lines = silver.replaceMovementLines(
+    account,
+    transactionNumber,
+    parsed.data.lines.map((l) => ({
+      account,
+      transactionNumber,
+      version: movement.version,
+      class: l.class,
+      category: l.category,
+      amount: toCents(l.amount) / 100,
+      counterpartTaxId: l.counterpartTaxId ?? null,
+      description: l.description ?? null,
+      issuedInvoiceId: l.issuedInvoiceId ?? null,
+      loanInstallmentId: l.loanInstallmentId ?? null,
+      origin: 'manual' as const,
+      ruleKey: null,
+    }))
+  );
+  return c.json({ success: true, lines });
+});
+
+// POST /api/bank/classify
+bankRouter.post('/classify', (c) => {
+  const summary = runClassification();
+  if (!summary.persisted) {
+    return c.json(
+      { success: false, persisted: false, error: 'Hay movimientos cuyas líneas no suman', summary },
+      409
+    );
+  }
+  return c.json({ success: true, persisted: true, summary });
+});
+
+// DELETE /api/bank/movements/:account/:transactionNumber/lines: back to automatic
+bankRouter.delete('/movements/:account/:transactionNumber/lines', (c) => {
+  const params = BankLinesParamsSchema.safeParse(c.req.param());
+  if (!params.success) {
+    return c.json(formatZodError(params.error), 400);
+  }
+  const { account, transactionNumber } = params.data;
+  const exists = new BankRepository()
+    .listMovements()
+    .some((m) => m.account === account && m.transactionNumber === transactionNumber);
+  if (!exists) {
+    return c.json({ success: false, error: 'Movimiento no encontrado' }, 404);
+  }
+  new BankSilverRepository().deleteManualLines(account, transactionNumber);
+  const summary = runClassification();
+  const lines = new BankSilverRepository()
+    .listLines()
+    .filter((l) => l.account === account && l.transactionNumber === transactionNumber);
+  if (!summary.persisted) {
+    return c.json({ success: false, persisted: false, summary, lines }, 409);
+  }
+  return c.json({ success: true, persisted: true, lines });
 });
