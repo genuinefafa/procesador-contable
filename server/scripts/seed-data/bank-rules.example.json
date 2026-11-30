@@ -1,0 +1,19 @@
+{
+  "fciOpeningBalance": 0,
+  "accounts": { "0001/0000002": "20123456789" },
+  "counterparts": [
+    {
+      "taxId": "20123456789",
+      "name": "Persona Ejemplo",
+      "class": "expense",
+      "category": "sueldos"
+    },
+    { "taxId": "27123456789", "reason": "FACTURA", "class": "expense", "category": "honorarios" },
+    {
+      "taxId": "30123456789",
+      "name": "Proveedor Ejemplo",
+      "class": "expense",
+      "category": "proveedores.otros"
+    }
+  ]
+}
