@@ -17,7 +17,9 @@ if (!file) {
 console.info(`DB: ${DB_PATH}${dry ? ' (dry)' : ''}`);
 const r = await importSheetHints(file, !dry);
 console.info(`Sheet ICBC rows: ${r.rows}; bronze movements: ${r.movements}`);
-console.info(`Matched: ${r.matched}; sheet rows without movement: ${r.unmatchedRows}`);
+console.info(
+  `Matched: ${r.matched} (exact ${r.byPass.exact}, within \$1: ${r.byPass.approximate}); sheet rows without movement: ${r.unmatchedRows}`
+);
 console.info('By year (matched / unmatched rows):');
 for (const y of [
   ...new Set([...Object.keys(r.matchedByYear), ...Object.keys(r.unmatchedByYear)]),

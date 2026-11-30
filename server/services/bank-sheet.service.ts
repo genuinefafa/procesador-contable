@@ -32,31 +32,47 @@ const DAY = 86_400_000;
 const dayNumber = (iso: string): number => Math.floor(Date.parse(`${iso}T00:00:00Z`) / DAY);
 
 /**
- * Same amount to the cent and date within +-5 days. Pairs are assigned from the
- * closest to the farthest: each row is used once and each movement gets one row.
+ * Pass 1: same amount to the cent. Pass 2 (what is left): amount within less than $1,
+ * same sign (rows typed without cents). Both need a date within +-5 days.
+ * Pairs go from the closest to the farthest (amount difference first in pass 2, then
+ * dates): each row is used once and each movement gets one row.
  */
 export function matchSheetRows(
   rows: SheetRow[],
   movements: SheetMovement[]
-): { matches: Array<{ movement: SheetMovement; row: SheetRow }>; unmatchedRows: SheetRow[] } {
-  const byAmount = new Map<number, number[]>();
-  rows.forEach((r, i) => byAmount.set(r.cents, [...(byAmount.get(r.cents) ?? []), i]));
-  const pairs: Array<{ gap: number; mi: number; ri: number }> = [];
-  movements.forEach((m, mi) => {
-    for (const ri of byAmount.get(toCents(m.amount)) ?? []) {
-      const gap = Math.abs(dayNumber(rows[ri]!.date) - dayNumber(m.date));
-      if (gap <= SHEET_MATCH_DAYS) pairs.push({ gap, mi, ri });
-    }
-  });
-  pairs.sort((a, b) => a.gap - b.gap || a.mi - b.mi || a.ri - b.ri);
+): {
+  matches: Array<{ movement: SheetMovement; row: SheetRow; pass: 1 | 2 }>;
+  unmatchedRows: SheetRow[];
+} {
   const usedM = new Set<number>();
   const usedR = new Set<number>();
-  const matches: Array<{ movement: SheetMovement; row: SheetRow }> = [];
-  for (const p of pairs) {
-    if (usedM.has(p.mi) || usedR.has(p.ri)) continue;
-    usedM.add(p.mi);
-    usedR.add(p.ri);
-    matches.push({ movement: movements[p.mi]!, row: rows[p.ri]! });
+  const matches: Array<{ movement: SheetMovement; row: SheetRow; pass: 1 | 2 }> = [];
+  for (const pass of [1, 2] as const) {
+    const pairs: Array<{ diff: number; gap: number; mi: number; ri: number }> = [];
+    movements.forEach((m, mi) => {
+      if (usedM.has(mi)) return;
+      const mc = toCents(m.amount);
+      rows.forEach((r, ri) => {
+        if (usedR.has(ri)) return;
+        const diff = Math.abs(r.cents - mc);
+        if (
+          pass === 1
+            ? diff !== 0
+            : diff === 0 || diff >= 100 || Math.sign(r.cents) !== Math.sign(mc)
+        ) {
+          return;
+        }
+        const gap = Math.abs(dayNumber(r.date) - dayNumber(m.date));
+        if (gap <= SHEET_MATCH_DAYS) pairs.push({ diff, gap, mi, ri });
+      });
+    });
+    pairs.sort((a, b) => a.diff - b.diff || a.gap - b.gap || a.mi - b.mi || a.ri - b.ri);
+    for (const p of pairs) {
+      if (usedM.has(p.mi) || usedR.has(p.ri)) continue;
+      usedM.add(p.mi);
+      usedR.add(p.ri);
+      matches.push({ movement: movements[p.mi]!, row: rows[p.ri]!, pass });
+    }
   }
   return { matches, unmatchedRows: rows.filter((_, i) => !usedR.has(i)) };
 }
@@ -116,6 +132,8 @@ export interface SheetImportReport {
   rows: number;
   movements: number;
   matched: number;
+  /** Rows matched by the exact pass and by the approximate one (< $1). */
+  byPass: { exact: number; approximate: number };
   matchedByYear: Record<string, number>;
   unmatchedRows: number;
   unmatchedByYear: Record<string, number>;
@@ -149,6 +167,10 @@ export async function importSheetHints(path: string, persist = true): Promise<Sh
     rows: rows.length,
     movements: movements.length,
     matched: matches.length,
+    byPass: {
+      exact: matches.filter((m) => m.pass === 1).length,
+      approximate: matches.filter((m) => m.pass === 2).length,
+    },
     matchedByYear: count(matches.map((m) => ({ date: m.row.date }))),
     unmatchedRows: unmatchedRows.length,
     unmatchedByYear: count(unmatchedRows),

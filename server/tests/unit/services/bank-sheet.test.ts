@@ -143,4 +143,25 @@ describe('sheet row matching', () => {
     expect(matches).toHaveLength(0);
     expect(unmatchedRows).toHaveLength(2);
   });
+
+  it('second pass accepts rows typed without cents, smallest difference first', () => {
+    const rows = [
+      row('2026-03-10', -102266),
+      row('2026-03-10', -102250),
+      row('2026-03-10', 102266),
+    ];
+    const movs = [m(1, '2026-03-10', -1022.66), m(2, '2026-03-12', -1022.7)];
+    const { matches, unmatchedRows } = matchSheetRows(rows, movs);
+    const byTn = Object.fromEntries(
+      matches.map((x) => [x.movement.transactionNumber, [x.row.cents, x.pass]])
+    );
+    expect(byTn).toEqual({ 1: [-102266, 1], 2: [-102250, 2] });
+    // opposite sign never matches
+    expect(unmatchedRows.map((r) => r.cents)).toEqual([102266]);
+  });
+
+  it('second pass rejects differences of $1 or more', () => {
+    const { matches } = matchSheetRows([row('2026-03-10', -102300)], [m(1, '2026-03-10', -1022)]);
+    expect(matches).toHaveLength(0);
+  });
 });
