@@ -30,6 +30,10 @@ console.info('\nPending by family (top 20)');
 for (const f of s.pendingByFamily) {
   console.info(`  ${String(f.count).padStart(5)}  ${money(f.cents).padStart(16)}  ${f.family}`);
 }
+console.info('\nTransfers decided with sheet hints (family, via, count)');
+for (const e of s.sheet)
+  console.info(`  ${String(e.count).padStart(5)}  ${e.via.padEnd(7)} ${e.family}`);
+console.info(`Refunds that were payroll, by year: ${JSON.stringify(s.refundOverPayrollByYear)}`);
 const w = s.withholdings;
 console.info(
   `\nWithholding split by tax: ${w.split} (from certificates only: ${w.fromCertificates}), exact: ${w.split - w.residuals.length}, with residue: ${w.residuals.length}`

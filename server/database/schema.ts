@@ -689,7 +689,7 @@ export type NewFileExtractionResult = typeof fileExtractionResults_.$inferInsert
 export const BANK_LINE_CLASSES = ['income', 'expense', 'internal', 'tax_credit', 'refund'] as const;
 export type BankLineClass = (typeof BANK_LINE_CLASSES)[number];
 
-export const BANK_LINE_ORIGINS = ['rule', 'loan', 'invoice', 'fci', 'manual'] as const;
+export const BANK_LINE_ORIGINS = ['rule', 'loan', 'invoice', 'fci', 'manual', 'sheet'] as const;
 export type BankLineOrigin = (typeof BANK_LINE_ORIGINS)[number];
 
 const loans_ = sqliteTable(
@@ -826,3 +826,32 @@ export { withholdingCertificates_ as withholdingCertificates };
 
 export type WithholdingCertificate = typeof withholdingCertificates_.$inferSelect;
 export type NewWithholdingCertificate = typeof withholdingCertificates_.$inferInsert;
+
+// =============================================================================
+// BANK SHEET HINTS - rows of the manual spreadsheet matched to bronze movements.
+// Reloaded entirely on every import (the sheet keeps changing).
+// =============================================================================
+
+const bankSheetHints_ = sqliteTable(
+  'bank_sheet_hints',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    account: text('account').notNull(),
+    transactionNumber: integer('transaction_number').notNull(),
+    sheetDate: text('sheet_date').notNull(), // YYYY-MM-DD
+    sheetDescription: text('sheet_description'), // "Descripcion INTERNA"
+    sheetBankDescription: text('sheet_bank_description'), // "Descipción BANCO"
+    sheetCat: text('sheet_cat'),
+    sheetAmount: real('sheet_amount').notNull(), // credit - debit
+    sourceFile: text('source_file').notNull(),
+    sha256: text('sha256').notNull(),
+  },
+  (table) => ({
+    uniqueMovement: uniqueIndex('unique_bank_sheet_hint').on(table.account, table.transactionNumber),
+  })
+);
+
+export { bankSheetHints_ as bankSheetHints };
+
+export type BankSheetHint = typeof bankSheetHints_.$inferSelect;
+export type NewBankSheetHint = typeof bankSheetHints_.$inferInsert;

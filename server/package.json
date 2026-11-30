@@ -26,6 +26,7 @@
     "bank:classify": "bun scripts/classify-bank.ts",
     "bank:loans": "bun scripts/import-bank-loans.ts",
     "bank:withholdings": "bun scripts/import-withholdings.ts",
+    "bank:sheet-hints": "bun scripts/import-sheet-hints.ts",
     "bank:pdf-to-json": "bun scripts/icbc-pdf-to-json.ts",
     "reconcile-files": "tsx scripts/reconcile-files.ts",
     "dev:hono": "tsx watch http/server.ts"

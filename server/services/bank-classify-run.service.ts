@@ -6,6 +6,7 @@
 import { getDb } from '../database/db.js';
 import { BankRepository } from '../database/repositories/bank.js';
 import { WithholdingRepository } from '../database/repositories/withholding.js';
+import { BankSheetRepository } from '../database/repositories/bank-sheet.js';
 import { BankSilverRepository } from '../database/repositories/bank-silver.js';
 import type { BankMovement, BankMovementLine, NewBankMovementLine } from '../database/schema.js';
 import {
@@ -33,6 +34,10 @@ export interface ClassifySummary {
   pendingByFamily: Array<{ family: string; count: number; cents: number }>;
   staleManual: Array<{ account: string; transactionNumber: number; version: number }>;
   /** Movements whose lines do not add up (must be empty). */
+  /** Transfers decided with sheet hints: counts by family and via. */
+  sheet: Array<{ family: string; via: string; count: number }>;
+  /** Refunds (devoluciones) that would have been payroll, by year. */
+  refundOverPayrollByYear: Record<string, number>;
   /** Withholding split coverage (certificates). */
   withholdings: WithholdingStats;
   mismatches: Array<{ account: string; transactionNumber: number; message: string }>;
@@ -63,6 +68,24 @@ export function movementStatus(
 type Db = ReturnType<typeof getDb>;
 
 /** Reads and writes happen in one transaction so the recompute sees a consistent state. */
+function sheetCounts(
+  items: Array<{ family: string; via: string }>
+): Array<{ family: string; via: string; count: number }> {
+  const map = new Map<string, { family: string; via: string; count: number }>();
+  for (const i of items) {
+    const e = map.get(`${i.family}|${i.via}`) ?? { family: i.family, via: i.via, count: 0 };
+    e.count++;
+    map.set(`${i.family}|${i.via}`, e);
+  }
+  return [...map.values()].sort((a, b) => b.count - a.count);
+}
+
+function refundByYear(items: Array<{ date: string }>): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const i of items) out[i.date.slice(0, 4)] = (out[i.date.slice(0, 4)] ?? 0) + 1;
+  return out;
+}
+
 export function runClassification(
   options: { dry?: boolean; rules?: BankRules } = {}
 ): ClassifySummary {
@@ -93,6 +116,18 @@ function classifyIn(db: Db, options: { dry?: boolean; rules?: BankRules }): Clas
     loans: silver.listLoans(),
     invoices: silver.listIssuedInvoices(),
     withholdings: new WithholdingRepository(db).list(),
+    hints: new Map(
+      new BankSheetRepository(db)
+        .list()
+        .map((h) => [
+          movementKey(h.account, h.transactionNumber),
+          {
+            description: h.sheetDescription,
+            bankDescription: h.sheetBankDescription,
+            cat: h.sheetCat,
+          },
+        ])
+    ),
     usedInvoiceIds,
   });
 
@@ -105,6 +140,8 @@ function classifyIn(db: Db, options: { dry?: boolean; rules?: BankRules }): Clas
     byYear: {},
     pendingByFamily: [],
     withholdings: result.withholdings,
+    sheet: sheetCounts(result.sheet),
+    refundOverPayrollByYear: refundByYear(result.refundOverPayroll),
     staleManual: [],
     mismatches: [],
     errors: result.errors.map((e) => ({

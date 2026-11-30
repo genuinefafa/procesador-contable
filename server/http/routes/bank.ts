@@ -11,6 +11,7 @@ import {
 } from '../../contracts/bank';
 import { formatZodError } from '../../contracts';
 import { BankRepository } from '../../database/repositories/bank';
+import { BankSheetRepository } from '../../database/repositories/bank-sheet';
 import { BankSilverRepository } from '../../database/repositories/bank-silver';
 import type { BankMovementLine } from '../../database/schema';
 import { toCents } from '../../parsers/icbc-types';
@@ -61,12 +62,29 @@ bankRouter.get('/movements', (c) => {
   const byKey = groupBy(new BankSilverRepository().listLines(), (l) =>
     movementKey(l.account, l.transactionNumber)
   );
+  const hints = new Map(
+    new BankSheetRepository().list().map((h) => [movementKey(h.account, h.transactionNumber), h])
+  );
   const movements = rows
     .map((m) => {
       const all: BankMovementLine[] = byKey.get(movementKey(m.account, m.transactionNumber)) ?? [];
       // Lines of this version; manual ones of an older version are shown as stale.
       const lines = all.filter((l) => l.version === m.version || l.origin === 'manual');
-      return { ...m, lines, status: movementStatus(m, lines) };
+      const h = hints.get(movementKey(m.account, m.transactionNumber));
+      return {
+        ...m,
+        lines,
+        status: movementStatus(m, lines),
+        sheetHint: h
+          ? {
+              date: h.sheetDate,
+              description: h.sheetDescription,
+              bankDescription: h.sheetBankDescription,
+              cat: h.sheetCat,
+              amount: h.sheetAmount,
+            }
+          : null,
+      };
     })
     .filter((m) => !status || m.status === status);
   return c.json({ success: true, count: movements.length, movements });

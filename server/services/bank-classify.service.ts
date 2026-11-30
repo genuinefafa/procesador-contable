@@ -59,6 +59,8 @@ export interface BankRules {
   /** Destination account (SSSS/NNNNNNN) -> counterpart tax id. */
   accounts: Record<string, string>;
   counterparts: PrivateRule[];
+  /** Lowercase alias (whole words) -> tax id, to read recipients in the sheet hints. */
+  aliases: Record<string, string>;
   /** Per account, or one number that applies only when there is a single account. */
   fciOpeningBalance: number | Record<string, number>;
 }
@@ -76,12 +78,23 @@ export interface ClassifyContext {
   usedInvoiceIds?: Set<number>;
   /** Withholding certificates (constancias): split the withholding by tax. */
   withholdings?: WithholdingCertificate[];
+  /** Spreadsheet hints by movementKey (matched on amount and date). */
+  hints?: Map<string, SheetHintInput>;
   /**
    * Movements that carry manual lines: not classified, but their `internos.fci` lines
    * still move the FCI position. Keyed by movementKey.
    */
   manualLines?: Map<string, Array<{ category: string; cents: number }>>;
 }
+
+export interface SheetHintInput {
+  description: string | null;
+  bankDescription: string | null;
+  cat: string | null;
+}
+
+/** How a sheet hint decided a transfer. */
+export type SheetVia = 'refund' | 'cuit' | 'alias' | 'cat';
 
 export interface ClassifyResult {
   /** Key `${account}|${transactionNumber}`. Movements without rule are absent. */
@@ -91,6 +104,10 @@ export interface ClassifyResult {
   /** Movements that could not be classified consistently (e.g. loan total mismatch). */
   errors: Array<{ movement: ClassifiableMovement; message: string }>;
   withholdings: WithholdingStats;
+  /** Transfers decided with a sheet hint. */
+  sheet: Array<{ movement: ClassifiableMovement; family: string; via: SheetVia }>;
+  /** Refunds (devoluciones) that a private rule would have booked as payroll. */
+  refundOverPayroll: ClassifiableMovement[];
 }
 
 export interface WithholdingStats {
@@ -120,7 +137,12 @@ export const movementKey = (account: string, transactionNumber: number): string 
 // Private rules
 // -----------------------------------------------------------------------------
 
-export const EMPTY_RULES: BankRules = { accounts: {}, counterparts: [], fciOpeningBalance: 0 };
+export const EMPTY_RULES: BankRules = {
+  accounts: {},
+  counterparts: [],
+  aliases: {},
+  fciOpeningBalance: 0,
+};
 
 /** `0529/01110587/43` or `0529/0111058` -> `0529/0111058`. */
 export function normalizeDestAccount(raw: string): string | null {
@@ -133,6 +155,7 @@ export function buildRules(input: unknown): BankRules {
     accounts?: Record<string, string>;
     counterparts?: Array<Record<string, unknown>>;
     fciOpeningBalance?: number | Record<string, number>;
+    aliases?: Record<string, string>;
   };
   const accounts: Record<string, string> = {};
   for (const [account, taxId] of Object.entries(obj.accounts ?? {})) {
@@ -155,7 +178,11 @@ export function buildRules(input: unknown): BankRules {
       category,
     };
   });
-  return { accounts, counterparts, fciOpeningBalance: obj.fciOpeningBalance ?? 0 };
+  const aliases: Record<string, string> = {};
+  for (const [alias, taxId] of Object.entries(obj.aliases ?? {})) {
+    aliases[alias.trim().toLowerCase()] = String(taxId).replace(/\D/g, '');
+  }
+  return { accounts, counterparts, aliases, fciOpeningBalance: obj.fciOpeningBalance ?? 0 };
 }
 
 export const DEFAULT_RULES_PATH = join(
@@ -251,6 +278,50 @@ const FCE_FALLBACK = g('fce_fallback', /./, 'income', 'cobros.servicios');
 const DEPOSIT_FALLBACK = g('deposit', /./, 'income', 'cobros.otros');
 
 // -----------------------------------------------------------------------------
+// Sheet hints
+// -----------------------------------------------------------------------------
+
+const TRANSFER_FAMILY_RE =
+  /^(TR A|TRANSF CONNECTION|DEBITO INMEDIATO|TRANSF\. E\/BCOS|TRANSFERENCIA PUSH|TRANSF\.ACC\.GR\.|TRANSF\. MOBILE|CREDITO INMEDIATO|GYT - TRANSF|PAG ELECTR B2B|PAGO SANCOR)/;
+
+export const isTransferFamily = (family: string): boolean => TRANSFER_FAMILY_RE.test(family);
+
+const REFUND_RE = /\b(retorno|reintegro|retiro|devoluci[oó]n)\b/i;
+
+const SHEET_CATS: Record<string, [BankLineClass, BankCategory]> = {
+  ret: ['refund', 'devoluciones'],
+  hon: ['expense', 'sueldos'],
+  '3ros': ['expense', 'proveedores.otros'],
+  pag: ['expense', 'proveedores.otros'],
+  inf: ['expense', 'proveedores.infraestructura'],
+  act: ['expense', 'proveedores.actividades'],
+  com: ['expense', 'proveedores.comercial'],
+  ban: ['expense', 'financieros.comisiones'],
+  serv: ['income', 'cobros.servicios'],
+  prec: ['income', 'cobros.precio_fijo'],
+  subs: ['income', 'cobros.subsidios'],
+  inv: ['internal', 'internos.inversion'],
+};
+
+const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** An 11 digit tax id in the text, else an alias as whole words (longest wins). */
+export function taxIdFromHint(
+  text: string,
+  rules: BankRules
+): { taxId: string; via: 'cuit' | 'alias' } | null {
+  const m = /(?<!\d)(\d{11})(?!\d)|(?<!\d)(\d{2})-(\d{8})-(\d)(?!\d)/.exec(text);
+  if (m) return { taxId: m[1] ?? `${m[2]}${m[3]}${m[4]}`, via: 'cuit' };
+  const lower = text.toLowerCase();
+  const aliases = Object.keys(rules.aliases).sort((a, b) => b.length - a.length);
+  for (const alias of aliases) {
+    const re = new RegExp(`(?<![\\p{L}\\p{N}])${escapeRe(alias)}(?![\\p{L}\\p{N}])`, 'u');
+    if (re.test(lower)) return { taxId: rules.aliases[alias]!, via: 'alias' };
+  }
+  return null;
+}
+
+// -----------------------------------------------------------------------------
 // Counterpart tax id
 // -----------------------------------------------------------------------------
 
@@ -330,6 +401,8 @@ export function classifyMovements(
     pending: [],
     errors: [],
     withholdings: { split: 0, fromCertificates: 0, residuals: [] },
+    sheet: [],
+    refundOverPayroll: [],
   };
   const used = new Set(ctx.usedInvoiceIds ?? []);
   // transaction_number is consecutive and chronological in both sources (the PDF seed was
@@ -376,7 +449,7 @@ export function classifyMovements(
     }
     const concept = m.concept.toUpperCase().replace(/\s+/g, ' ').trim();
     const info = conceptInfo(m.concept);
-    const taxId = resolveTaxId(m, info, ctx.rules);
+    let taxId = resolveTaxId(m, info, ctx.rules);
     let lines: ClassifiedLine[] | null = null;
 
     // (1) loans
@@ -409,17 +482,57 @@ export function classifyMovements(
         certificateLines(m, cents, taxId, certs, result.withholdings);
     }
 
-    // (3) private rules
+    // (3) transfers with a sheet hint: the recipient written there is reliable
+    const hint = isTransferFamily(info.family) ? ctx.hints?.get(key) : undefined;
+    let viaCuit: SheetVia | null = null;
+    if (!lines && hint) {
+      const hintText = [hint.description, hint.bankDescription].filter(Boolean).join(' ');
+      const hinted = taxId ? null : taxIdFromHint(hintText, ctx.rules);
+      if (hinted) {
+        taxId = hinted.taxId;
+        viaCuit = hinted.via;
+      }
+      if (REFUND_RE.test(hintText)) {
+        const payroll = taxId ? findPrivateRule(taxId, m.reason, ctx.rules) : undefined;
+        if (payroll?.category === 'sueldos') result.refundOverPayroll.push(m);
+        lines = [
+          line(cents, 'refund', 'devoluciones', 'sheet', {
+            counterpartTaxId: taxId,
+            description: hint.description ?? hint.bankDescription,
+            ruleKey: 'sheet:refund',
+          }),
+        ];
+        result.sheet.push({ movement: m, family: info.family, via: 'refund' });
+      }
+    }
+
+    // (3b) private rules
     if (!lines && taxId) {
       const rule = findPrivateRule(taxId, m.reason, ctx.rules);
       if (rule) {
         lines = [
-          line(cents, rule.class, rule.category, 'rule', {
+          line(cents, rule.class, rule.category, viaCuit ? 'sheet' : 'rule', {
             counterpartTaxId: taxId,
-            description: rule.name ?? null,
+            description: rule.name ?? (viaCuit ? (hint?.description ?? null) : null),
             ruleKey: `private:${rule.taxId}${rule.reason ? `:${rule.reason}` : ''}`,
           }),
         ];
+        if (viaCuit && hint) result.sheet.push({ movement: m, family: info.family, via: viaCuit });
+      }
+    }
+
+    // (3c) last resort for transfers: the sheet category
+    if (!lines && hint) {
+      const mapped = hint.cat ? SHEET_CATS[hint.cat.trim().toLowerCase()] : undefined;
+      if (mapped) {
+        lines = [
+          line(cents, mapped[0], mapped[1], 'sheet', {
+            counterpartTaxId: taxId,
+            description: hint.description ?? hint.bankDescription,
+            ruleKey: `sheet:cat:${hint.cat!.trim().toLowerCase()}`,
+          }),
+        ];
+        result.sheet.push({ movement: m, family: info.family, via: 'cat' });
       }
     }
 
