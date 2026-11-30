@@ -299,4 +299,31 @@ describe('bank silver', () => {
     const r = importLoans({ loans: [loan] });
     expect(r.unlinkedManual).toEqual([{ account: ACCOUNT, transactionNumber: 5 }]);
   });
+
+  it('reports classified_low movements and returns the confidence per line', async () => {
+    insertMovement(1, 'TRANSF. MOBILE', -50);
+    insertMovement(2, 'MANTENIMIENTO DE CUENTA', -10);
+    getRawDb()
+      .prepare(
+        `INSERT INTO bank_sheet_hints (account, transaction_number, sheet_date, sheet_cat, sheet_amount, source_file, sha256)
+         VALUES (?, 1, '2026-03-10', 'inf', -50, 'x', 'y')`
+      )
+      .run(ACCOUNT);
+    const summary = runClassification();
+    expect(summary.classifiedLow).toMatchObject({ total: 1, byYear: { '2026': 1 } });
+    const low = (await (await app.request('/api/bank/movements?status=classified_low')).json()) as {
+      movements: Array<{ transactionNumber: number; lines: Array<{ confidence: string }> }>;
+    };
+    expect(low.movements.map((m) => m.transactionNumber)).toEqual([1]);
+    expect(low.movements[0]!.lines[0]!.confidence).toBe('low');
+    // a manual line is always high confidence
+    await put(1, { lines: [{ class: 'expense', category: 'sueldos', amount: -50 }] });
+    runClassification();
+    const after = (await (
+      await app.request('/api/bank/movements?status=classified_low')
+    ).json()) as {
+      count: number;
+    };
+    expect(after.count).toBe(0);
+  });
 });

@@ -12,6 +12,7 @@ import { toCents } from '../parsers/icbc-types.js';
 import type {
   BankLineClass,
   BankLineOrigin,
+  BankLineConfidence,
   Loan,
   LoanInstallment,
   IssuedInvoice,
@@ -45,6 +46,7 @@ export interface ClassifiedLine {
   loanInstallmentId: number | null;
   origin: BankLineOrigin;
   ruleKey: string | null;
+  confidence: BankLineConfidence;
 }
 
 export interface PrivateRule {
@@ -362,6 +364,10 @@ function findPrivateRule(
 // Helpers
 // -----------------------------------------------------------------------------
 
+/** The only place that decides confidence: lines resolved by the sheet category alone are low. */
+export const lineConfidence = (ruleKey: string | null): BankLineConfidence =>
+  ruleKey?.startsWith('sheet:cat:') ? 'low' : 'high';
+
 function line(
   cents: number,
   cls: BankLineClass,
@@ -369,7 +375,7 @@ function line(
   origin: BankLineOrigin,
   extra: Partial<ClassifiedLine> = {}
 ): ClassifiedLine {
-  return {
+  const out = {
     class: cls,
     category,
     cents,
@@ -381,6 +387,7 @@ function line(
     ruleKey: null,
     ...extra,
   };
+  return { ...out, confidence: lineConfidence(out.ruleKey) };
 }
 
 const DAY = 86_400_000;
@@ -566,6 +573,12 @@ export function classifyMovements(
           }),
         ];
       }
+    }
+
+    // A bronze id of another length (e.g. a DNI) is not searched in rules, but it is kept.
+    const bronzeRaw = m.counterpartTaxId?.replace(/\D/g, '') || null;
+    if (lines && bronzeRaw && !taxId) {
+      lines = lines.map((l) => (l.counterpartTaxId ? l : { ...l, counterpartTaxId: bronzeRaw }));
     }
 
     // (5) pending

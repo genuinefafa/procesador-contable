@@ -692,6 +692,10 @@ export type BankLineClass = (typeof BANK_LINE_CLASSES)[number];
 export const BANK_LINE_ORIGINS = ['rule', 'loan', 'invoice', 'fci', 'manual', 'sheet'] as const;
 export type BankLineOrigin = (typeof BANK_LINE_ORIGINS)[number];
 
+/** `low`: decided only by the spreadsheet category; the rest is `high`. */
+export const BANK_LINE_CONFIDENCES = ['high', 'low'] as const;
+export type BankLineConfidence = (typeof BANK_LINE_CONFIDENCES)[number];
+
 const loans_ = sqliteTable(
   'loans',
   {
@@ -755,6 +759,7 @@ const bankMovementLines_ = sqliteTable(
     loanInstallmentId: integer('loan_installment_id').references(() => loanInstallments_.id),
     origin: text('origin', { enum: BANK_LINE_ORIGINS }).notNull(),
     ruleKey: text('rule_key'),
+    confidence: text('confidence', { enum: BANK_LINE_CONFIDENCES }).notNull().default('high'),
     createdAt: text('created_at')
       .notNull()
       .default(sql`CURRENT_TIMESTAMP`),

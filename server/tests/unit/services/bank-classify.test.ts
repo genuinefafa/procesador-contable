@@ -330,4 +330,23 @@ describe('review fixes', () => {
     // without a hint nothing is stored with 10 digits
     expect(one(m, ctx({ rules }))).toBeUndefined();
   });
+
+  it('keeps a bronze tax id of another length on the line but never a truncated concept id', () => {
+    const dni = mov({ concept: 'IMP S/DEB LEY 25413', counterpartTaxId: '12345678' });
+    expect(one(dni, ctx({ rules }))?.[0]?.counterpartTaxId).toBe('12345678');
+    const truncated = mov({ concept: 'DEBITO INMEDIATO2099999999', amount: -500 });
+    const r = classifyMovements([truncated], {
+      ...ctx({ rules }),
+      hints: new Map([
+        [
+          movementKey(truncated.account, truncated.transactionNumber),
+          { description: 'algo', bankDescription: null, cat: 'inf' },
+        ],
+      ]),
+    });
+    expect(
+      r.lines.get(movementKey(truncated.account, truncated.transactionNumber))?.[0]
+        ?.counterpartTaxId
+    ).toBeNull();
+  });
 });

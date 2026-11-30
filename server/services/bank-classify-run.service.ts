@@ -11,6 +11,7 @@ import { BankSilverRepository } from '../database/repositories/bank-silver.js';
 import type { BankMovement, BankMovementLine, NewBankMovementLine } from '../database/schema.js';
 import {
   classifyMovements,
+  conceptInfo,
   groupBy,
   loadBankRules,
   movementKey,
@@ -19,7 +20,12 @@ import {
   type WithholdingStats,
 } from './bank-classify.service.js';
 
-export type MovementStatus = 'classified' | 'pending' | 'stale_manual' | 'superseded';
+export type MovementStatus =
+  | 'classified'
+  | 'classified_low'
+  | 'pending'
+  | 'stale_manual'
+  | 'superseded';
 
 export interface ClassifySummary {
   dry: boolean;
@@ -33,6 +39,12 @@ export interface ClassifySummary {
   /** Pending grouped by concept family (top 20). */
   pendingByFamily: Array<{ family: string; count: number; cents: number }>;
   staleManual: Array<{ account: string; transactionNumber: number; version: number }>;
+  /** Movements with a low confidence line (sheet category only), by year and family. */
+  classifiedLow: {
+    total: number;
+    byYear: Record<string, number>;
+    byFamily: Array<{ family: string; count: number }>;
+  };
   /** Transfers decided with sheet hints: counts by family and via. */
   sheet: Array<{ family: string; via: string; count: number }>;
   /** Refunds (devoluciones) that would have been payroll, by year. */
@@ -58,11 +70,12 @@ export const toClassifiable = (m: BankMovement): ClassifiableMovement => ({
 /** Status of a movement given its (current) lines and the manual ones. */
 export function movementStatus(
   movement: Pick<BankMovement, 'version'>,
-  lines: Pick<BankMovementLine, 'origin' | 'version'>[]
+  lines: Pick<BankMovementLine, 'origin' | 'version' | 'confidence'>[]
 ): MovementStatus {
   if (lines.length === 0) return 'pending';
   const manualStale = lines.some((l) => l.origin === 'manual' && l.version < movement.version);
-  return manualStale ? 'stale_manual' : 'classified';
+  if (manualStale) return 'stale_manual';
+  return lines.some((l) => l.confidence === 'low') ? 'classified_low' : 'classified';
 }
 
 type Db = ReturnType<typeof getDb>;
@@ -137,6 +150,7 @@ function classifyIn(db: Db, options: { dry?: boolean; rules?: BankRules }): Clas
     pending: 0,
     byYear: {},
     pendingByFamily: [],
+    classifiedLow: { total: 0, byYear: {}, byFamily: [] },
     withholdings: result.withholdings,
     sheet: sheetCounts(result.sheet),
     refundOverPayrollByYear: refundByYear(result.refundOverPayroll),
@@ -157,6 +171,7 @@ function classifyIn(db: Db, options: { dry?: boolean; rules?: BankRules }): Clas
   };
 
   const families = new Map<string, { count: number; cents: number }>();
+  const lowFamilies = new Map<string, number>();
   const manualByKey = groupBy(manual, (l) => movementKey(l.account, l.transactionNumber));
 
   for (const m of movements) {
@@ -181,6 +196,15 @@ function classifyIn(db: Db, options: { dry?: boolean; rules?: BankRules }): Clas
       continue;
     }
     summary.classified++;
+    if (lines.some((l) => l.confidence === 'low')) {
+      const low = summary.classifiedLow;
+      low.total++;
+      low.byYear[year] = (low.byYear[year] ?? 0) + 1;
+      lowFamilies.set(
+        conceptInfo(m.concept).family,
+        (lowFamilies.get(conceptInfo(m.concept).family) ?? 0) + 1
+      );
+    }
     const sum = lines.reduce((s, l) => s + l.cents, 0);
     if (sum !== Math.round(m.amount * 100)) {
       summary.mismatches.push({
@@ -204,6 +228,7 @@ function classifyIn(db: Db, options: { dry?: boolean; rules?: BankRules }): Clas
         loanInstallmentId: l.loanInstallmentId,
         origin: l.origin,
         ruleKey: l.ruleKey,
+        confidence: l.confidence,
       });
     }
   }
@@ -219,6 +244,10 @@ function classifyIn(db: Db, options: { dry?: boolean; rules?: BankRules }): Clas
     .map(([family, v]) => ({ family, ...v }))
     .sort((a, b) => b.count - a.count)
     .slice(0, 20);
+
+  summary.classifiedLow.byFamily = [...lowFamilies.entries()]
+    .map(([family, count]) => ({ family, count }))
+    .sort((a, b) => b.count - a.count);
 
   if (!dry && summary.mismatches.length === 0) {
     silver.replaceAutoLines(toInsert);

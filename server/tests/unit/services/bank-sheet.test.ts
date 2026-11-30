@@ -166,3 +166,18 @@ describe('sheet row matching', () => {
     expect(matches).toHaveLength(0);
   });
 });
+
+describe('confidence', () => {
+  it('is low only for lines decided by the sheet category', () => {
+    const byCat = run(mov(), hint({ description: 'algo', cat: 'inf' })).lines?.[0];
+    expect(byCat).toMatchObject({ ruleKey: 'sheet:cat:inf', confidence: 'low' });
+    expect(run(mov(), hint({ description: 'pago FA' })).lines?.[0]?.confidence).toBe('high');
+    expect(run(mov(), hint({ description: 'retiro FA' })).lines?.[0]?.confidence).toBe('high');
+    const generic = classifyMovements([mov({ concept: 'MANTENIMIENTO DE CUENTA' })], {
+      rules,
+      loans: [],
+      invoices: [],
+    });
+    expect([...generic.lines.values()][0]?.[0]?.confidence).toBe('high');
+  });
+});

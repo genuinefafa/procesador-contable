@@ -30,6 +30,10 @@ console.info('\nPending by family (top 20)');
 for (const f of s.pendingByFamily) {
   console.info(`  ${String(f.count).padStart(5)}  ${money(f.cents).padStart(16)}  ${f.family}`);
 }
+console.info(`\nLow confidence (sheet category only): ${s.classifiedLow.total} movements`);
+console.info(`  by year: ${JSON.stringify(s.classifiedLow.byYear)}`);
+for (const f of s.classifiedLow.byFamily)
+  console.info(`  ${String(f.count).padStart(5)}  ${f.family}`);
 console.info('\nTransfers decided with sheet hints (family, via, count)');
 for (const e of s.sheet)
   console.info(`  ${String(e.count).padStart(5)}  ${e.via.padEnd(7)} ${e.family}`);
