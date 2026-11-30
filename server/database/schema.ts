@@ -847,7 +847,10 @@ const bankSheetHints_ = sqliteTable(
     sha256: text('sha256').notNull(),
   },
   (table) => ({
-    uniqueMovement: uniqueIndex('unique_bank_sheet_hint').on(table.account, table.transactionNumber),
+    uniqueMovement: uniqueIndex('unique_bank_sheet_hint').on(
+      table.account,
+      table.transactionNumber
+    ),
   })
 );
 

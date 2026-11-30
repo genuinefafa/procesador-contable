@@ -117,16 +117,14 @@ function classifyIn(db: Db, options: { dry?: boolean; rules?: BankRules }): Clas
     invoices: silver.listIssuedInvoices(),
     withholdings: new WithholdingRepository(db).list(),
     hints: new Map(
-      new BankSheetRepository(db)
-        .list()
-        .map((h) => [
-          movementKey(h.account, h.transactionNumber),
-          {
-            description: h.sheetDescription,
-            bankDescription: h.sheetBankDescription,
-            cat: h.sheetCat,
-          },
-        ])
+      new BankSheetRepository(db).list().map((h) => [
+        movementKey(h.account, h.transactionNumber),
+        {
+          description: h.sheetDescription,
+          bankDescription: h.sheetBankDescription,
+          cat: h.sheetCat,
+        },
+      ])
     ),
     usedInvoiceIds,
   });
