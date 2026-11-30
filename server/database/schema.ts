@@ -679,3 +679,187 @@ export type NewFile = typeof files_.$inferInsert;
 
 export type FileExtractionResult = typeof fileExtractionResults_.$inferSelect;
 export type NewFileExtractionResult = typeof fileExtractionResults_.$inferInsert;
+
+// =============================================================================
+// BANK STATEMENTS - silver layer: each bronze movement (latest version) is split
+// into lines that add up exactly to its amount. Automatic lines are recomputed
+// (deleted and regenerated); `manual` lines are never touched by a recompute.
+// =============================================================================
+
+export const BANK_LINE_CLASSES = ['income', 'expense', 'internal', 'tax_credit', 'refund'] as const;
+export type BankLineClass = (typeof BANK_LINE_CLASSES)[number];
+
+export const BANK_LINE_ORIGINS = ['rule', 'loan', 'invoice', 'fci', 'manual', 'sheet'] as const;
+export type BankLineOrigin = (typeof BANK_LINE_ORIGINS)[number];
+
+/** `low`: decided only by the spreadsheet category; the rest is `high`. */
+export const BANK_LINE_CONFIDENCES = ['high', 'low'] as const;
+export type BankLineConfidence = (typeof BANK_LINE_CONFIDENCES)[number];
+
+const loans_ = sqliteTable(
+  'loans',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    account: text('account').notNull(),
+    operation: text('operation').notNull(), // free text id, e.g. "covid-2020"
+    name: text('name').notNull(),
+    disbursedAt: text('disbursed_at').notNull(), // YYYY-MM-DD
+    principal: real('principal').notNull(),
+    disbursementTransactionNumber: integer('disbursement_transaction_number'),
+    estimated: integer('estimated', { mode: 'boolean' }).notNull().default(false),
+  },
+  (table) => ({
+    uniqueOperation: uniqueIndex('unique_loan_operation').on(table.operation),
+  })
+);
+
+export { loans_ as loans };
+
+const loanInstallments_ = sqliteTable(
+  'loan_installments',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    loanId: integer('loan_id')
+      .notNull()
+      .references(() => loans_.id),
+    number: integer('number').notNull(),
+    dueDate: text('due_date').notNull(),
+    transactionNumber: integer('transaction_number'), // bronze debit that pays it
+    capital: real('capital').notNull().default(0),
+    interest: real('interest').notNull().default(0),
+    vat: real('vat').notNull().default(0),
+    vatExtra: real('vat_extra').notNull().default(0),
+    stampTax: real('stamp_tax').notNull().default(0),
+    penalty: real('penalty').notNull().default(0),
+    penaltyVat: real('penalty_vat').notNull().default(0),
+    total: real('total').notNull(),
+    estimated: integer('estimated', { mode: 'boolean' }).notNull().default(false),
+  },
+  (table) => ({
+    loanIdx: index('idx_loan_installments_loan').on(table.loanId),
+    txIdx: index('idx_loan_installments_tx').on(table.transactionNumber),
+  })
+);
+
+export { loanInstallments_ as loanInstallments };
+
+const bankMovementLines_ = sqliteTable(
+  'bank_movement_lines',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    account: text('account').notNull(),
+    transactionNumber: integer('transaction_number').notNull(),
+    version: integer('version').notNull(), // bronze version the line was computed on
+    class: text('class', { enum: BANK_LINE_CLASSES }).notNull(),
+    category: text('category').notNull(), // group.sub, see bank-categories.ts
+    amount: real('amount').notNull(), // signed like the movement
+    counterpartTaxId: text('counterpart_tax_id'),
+    description: text('description'),
+    issuedInvoiceId: integer('issued_invoice_id').references(() => issuedInvoices_.id),
+    loanInstallmentId: integer('loan_installment_id').references(() => loanInstallments_.id),
+    origin: text('origin', { enum: BANK_LINE_ORIGINS }).notNull(),
+    ruleKey: text('rule_key'),
+    confidence: text('confidence', { enum: BANK_LINE_CONFIDENCES }).notNull().default('high'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`CURRENT_TIMESTAMP`),
+  },
+  (table) => ({
+    movementIdx: index('idx_bank_movement_lines_movement').on(
+      table.account,
+      table.transactionNumber
+    ),
+    invoiceIdx: index('idx_bank_movement_lines_invoice').on(table.issuedInvoiceId),
+  })
+);
+
+export { bankMovementLines_ as bankMovementLines };
+
+export type Loan = typeof loans_.$inferSelect;
+export type NewLoan = typeof loans_.$inferInsert;
+export type LoanInstallment = typeof loanInstallments_.$inferSelect;
+export type NewLoanInstallment = typeof loanInstallments_.$inferInsert;
+export type BankMovementLine = typeof bankMovementLines_.$inferSelect;
+export type NewBankMovementLine = typeof bankMovementLines_.$inferInsert;
+
+// =============================================================================
+// WITHHOLDING CERTIFICATES - "constancias de retención" issued by customers when
+// they pay an invoice; used to split the withholding of a collection by tax.
+// =============================================================================
+
+export const WITHHOLDING_TAXES = ['iva', 'iibb', 'ganancias', 'suss'] as const;
+export type WithholdingTax = (typeof WITHHOLDING_TAXES)[number];
+
+const withholdingCertificates_ = sqliteTable(
+  'withholding_certificates',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    agentTaxId: text('agent_tax_id').notNull(), // digits only
+    certificateNumber: text('certificate_number').notNull(),
+    tax: text('tax', { enum: WITHHOLDING_TAXES }).notNull(),
+    regime: integer('regime'),
+    paymentDate: text('payment_date').notNull(), // YYYY-MM-DD
+    invoiceType: text('invoice_type'), // as printed, e.g. FC DE CREDITO ELECTRONICA MIPYME
+    invoicePointOfSale: integer('invoice_point_of_sale').notNull(),
+    invoiceNumber: integer('invoice_number').notNull(),
+    base: real('base').notNull(),
+    minimum: real('minimum').notNull(),
+    rate: real('rate').notNull(), // percent, e.g. 1.5
+    amount: real('amount').notNull(),
+    sourceFile: text('source_file').notNull(),
+    sha256: text('sha256').notNull(), // of the PDF
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`CURRENT_TIMESTAMP`),
+  },
+  (table) => ({
+    uniqueCertificate: uniqueIndex('unique_withholding_certificate').on(
+      table.agentTaxId,
+      table.tax,
+      table.certificateNumber
+    ),
+    invoiceIdx: index('idx_withholding_invoice').on(
+      table.agentTaxId,
+      table.invoicePointOfSale,
+      table.invoiceNumber
+    ),
+    dateIdx: index('idx_withholding_payment_date').on(table.paymentDate),
+  })
+);
+
+export { withholdingCertificates_ as withholdingCertificates };
+
+export type WithholdingCertificate = typeof withholdingCertificates_.$inferSelect;
+export type NewWithholdingCertificate = typeof withholdingCertificates_.$inferInsert;
+
+// =============================================================================
+// BANK SHEET HINTS - rows of the manual spreadsheet matched to bronze movements.
+// Reloaded entirely on every import (the sheet keeps changing).
+// =============================================================================
+
+const bankSheetHints_ = sqliteTable(
+  'bank_sheet_hints',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    account: text('account').notNull(),
+    transactionNumber: integer('transaction_number').notNull(),
+    sheetDate: text('sheet_date').notNull(), // YYYY-MM-DD
+    sheetDescription: text('sheet_description'), // "Descripcion INTERNA"
+    sheetBankDescription: text('sheet_bank_description'), // "Descipción BANCO"
+    sheetCat: text('sheet_cat'),
+    sheetAmount: real('sheet_amount').notNull(), // credit - debit
+    sourceFile: text('source_file').notNull(),
+    sha256: text('sha256').notNull(),
+  },
+  (table) => ({
+    uniqueMovement: uniqueIndex('unique_bank_sheet_hint').on(
+      table.account,
+      table.transactionNumber
+    ),
+  })
+);
+
+export { bankSheetHints_ as bankSheetHints };
+
+export type BankSheetHint = typeof bankSheetHints_.$inferSelect;
+export type NewBankSheetHint = typeof bankSheetHints_.$inferInsert;
