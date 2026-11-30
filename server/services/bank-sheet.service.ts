@@ -98,12 +98,7 @@ export async function readSheetRows(bytes: Buffer): Promise<SheetRow[]> {
   const rows: SheetRow[] = [];
   ws.eachRow((row, n) => {
     if (n === 1) return;
-    if (
-      String(get(row, 'Origen') ?? '')
-        .trim()
-        .toUpperCase() !== 'ICBC'
-    )
-      return;
+    if ((text(get(row, 'Origen')) ?? '').toUpperCase() !== 'ICBC') return;
     const date = get(row, 'Real / Esti');
     if (!(date instanceof Date) || Number.isNaN(date.getTime())) return;
     rows.push({
