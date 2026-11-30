@@ -4,9 +4,15 @@
 
 import { Hono } from 'hono';
 
-import { BankMovementsQuerySchema } from '../../contracts/bank';
+import { BankLinesPutSchema, BankMovementsQuerySchema } from '../../contracts/bank';
 import { formatZodError } from '../../contracts';
 import { BankRepository } from '../../database/repositories/bank';
+import { BankSilverRepository } from '../../database/repositories/bank-silver';
+import type { BankMovementLine } from '../../database/schema';
+import { toCents } from '../../parsers/icbc-types';
+import { BANK_CATEGORY_LABELS, BANK_CLASS_LABELS } from '../../services/bank-categories';
+import { groupBy, movementKey } from '../../services/bank-classify.service';
+import { movementStatus, runClassification } from '../../services/bank-classify-run.service';
 import { BankParseError } from '../../parsers/icbc-types';
 import { BankImportService } from '../../services/bank-import.service';
 
@@ -37,16 +43,88 @@ bankRouter.get('/imports', (c) => {
   return c.json({ success: true, count: imports.length, imports });
 });
 
-// GET /api/bank/movements?from=&to=&source=&importId=&versions=latest|all
+// GET /api/bank/movements?from=&to=&source=&importId=&versions=latest|all&status=
 bankRouter.get('/movements', (c) => {
   const parsed = BankMovementsQuerySchema.safeParse(c.req.query());
   if (!parsed.success) {
     return c.json(formatZodError(parsed.error), 400);
   }
-  const { versions, ...filters } = parsed.data;
-  const movements = new BankRepository().listMovements({
+  const { versions, status, ...filters } = parsed.data;
+  const rows = new BankRepository().listMovements({
     ...filters,
     allVersions: versions === 'all',
   });
+  const byKey = groupBy(new BankSilverRepository().listLines(), (l) =>
+    movementKey(l.account, l.transactionNumber)
+  );
+  const movements = rows
+    .map((m) => {
+      const all: BankMovementLine[] = byKey.get(movementKey(m.account, m.transactionNumber)) ?? [];
+      // Lines of this version; manual ones of an older version are shown as stale.
+      const lines = all.filter((l) => l.version === m.version || l.origin === 'manual');
+      return { ...m, lines, status: movementStatus(m, lines) };
+    })
+    .filter((m) => !status || m.status === status);
   return c.json({ success: true, count: movements.length, movements });
+});
+
+// GET /api/bank/categories
+bankRouter.get('/categories', (c) =>
+  c.json({
+    success: true,
+    classes: Object.entries(BANK_CLASS_LABELS).map(([key, label]) => ({ key, label })),
+    categories: Object.entries(BANK_CATEGORY_LABELS).map(([key, label]) => ({ key, label })),
+  })
+);
+
+// PUT /api/bank/movements/:account/:transactionNumber/lines (account URL-encoded)
+bankRouter.put('/movements/:account/:transactionNumber/lines', async (c) => {
+  const account = c.req.param('account');
+  const transactionNumber = Number(c.req.param('transactionNumber'));
+  const body: unknown = await c.req.json().catch(() => null);
+  const parsed = BankLinesPutSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(formatZodError(parsed.error), 400);
+  }
+  const movement = new BankRepository()
+    .listMovements()
+    .find((m) => m.account === account && m.transactionNumber === transactionNumber);
+  if (!movement) {
+    return c.json({ success: false, error: 'Movimiento no encontrado' }, 404);
+  }
+  const sum = parsed.data.lines.reduce((s, l) => s + toCents(l.amount), 0);
+  if (sum !== toCents(movement.amount)) {
+    return c.json(
+      {
+        success: false,
+        error: `Las líneas suman ${sum / 100} y el movimiento ${movement.amount}`,
+      },
+      400
+    );
+  }
+  const lines = new BankSilverRepository().replaceMovementLines(
+    account,
+    transactionNumber,
+    parsed.data.lines.map((l) => ({
+      account,
+      transactionNumber,
+      version: movement.version,
+      class: l.class,
+      category: l.category,
+      amount: l.amount,
+      counterpartTaxId: l.counterpartTaxId ?? null,
+      description: l.description ?? null,
+      issuedInvoiceId: l.issuedInvoiceId ?? null,
+      loanInstallmentId: l.loanInstallmentId ?? null,
+      origin: 'manual' as const,
+      ruleKey: null,
+    }))
+  );
+  return c.json({ success: true, lines });
+});
+
+// POST /api/bank/classify
+bankRouter.post('/classify', (c) => {
+  const summary = runClassification();
+  return c.json({ success: true, summary });
 });
