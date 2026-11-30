@@ -99,7 +99,7 @@ Plan de trabajo organizado en fases progresivas, alternando features con tech de
 | #231 | Aviso de importación cuenta completables que el filtro no muestra (secundarias de balance group) | Pendiente |
 | - | Importar comprobantes emitidos (Mis Comprobantes Emitidos), tabla `issued_invoices` + vista `v_emitidas_oro`, validación de CUIT propio (`COMPANY_CUIT`) | ✅ PR #228 |
 | - | Gráficos ingresos vs gastos (neto) e IVA ventas vs IVA compras (sin percepciones), cobertura de recibidos sin cargar | ✅ PR #229 |
-| #243 | Bronce de bancos: JSON de la API de ICBC, inmutable y con el origen de cada fila (`bank_imports`, `bank_movements`); los PDF viejos entran una vez, convertidos a JSON | 🔄 PR abierto |
+| #243 | Bronce de bancos: JSON de la API de ICBC, inmutable y con el origen de cada fila (`bank_imports`, `bank_movements`); los PDF viejos entran una vez, convertidos a JSON | ✅ PR #244 |
 | #246 | Plata de bancos: cada movimiento en líneas con clase, categoría y confianza; cuotas de préstamo en capital e interés, FCI como movimiento interno, cobros vinculados a su FCE con las retenciones por impuesto (constancias) y transferencias identificadas con la planilla manual. El ajuste por inflación sale como línea aparte | ✅ PR #247 |
 | #212 | Crear factura desde archivo ya finalizado borra el archivo (copyFile origen = destino) | ✅ PR #214 |
 | #213 | Rediseñar comparación archivo ↔ esperada del pendiente | Pendiente |
