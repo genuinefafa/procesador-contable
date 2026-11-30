@@ -776,3 +776,53 @@ export type LoanInstallment = typeof loanInstallments_.$inferSelect;
 export type NewLoanInstallment = typeof loanInstallments_.$inferInsert;
 export type BankMovementLine = typeof bankMovementLines_.$inferSelect;
 export type NewBankMovementLine = typeof bankMovementLines_.$inferInsert;
+
+// =============================================================================
+// WITHHOLDING CERTIFICATES - "constancias de retención" issued by customers when
+// they pay an invoice; used to split the withholding of a collection by tax.
+// =============================================================================
+
+export const WITHHOLDING_TAXES = ['iva', 'iibb', 'ganancias', 'suss'] as const;
+export type WithholdingTax = (typeof WITHHOLDING_TAXES)[number];
+
+const withholdingCertificates_ = sqliteTable(
+  'withholding_certificates',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    agentTaxId: text('agent_tax_id').notNull(), // digits only
+    certificateNumber: text('certificate_number').notNull(),
+    tax: text('tax', { enum: WITHHOLDING_TAXES }).notNull(),
+    regime: integer('regime'),
+    paymentDate: text('payment_date').notNull(), // YYYY-MM-DD
+    invoiceType: text('invoice_type'), // as printed, e.g. FC DE CREDITO ELECTRONICA MIPYME
+    invoicePointOfSale: integer('invoice_point_of_sale').notNull(),
+    invoiceNumber: integer('invoice_number').notNull(),
+    base: real('base').notNull(),
+    minimum: real('minimum').notNull(),
+    rate: real('rate').notNull(), // percent, e.g. 1.5
+    amount: real('amount').notNull(),
+    sourceFile: text('source_file').notNull(),
+    sha256: text('sha256').notNull(), // of the PDF
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`CURRENT_TIMESTAMP`),
+  },
+  (table) => ({
+    uniqueCertificate: uniqueIndex('unique_withholding_certificate').on(
+      table.agentTaxId,
+      table.tax,
+      table.certificateNumber
+    ),
+    invoiceIdx: index('idx_withholding_invoice').on(
+      table.agentTaxId,
+      table.invoicePointOfSale,
+      table.invoiceNumber
+    ),
+    dateIdx: index('idx_withholding_payment_date').on(table.paymentDate),
+  })
+);
+
+export { withholdingCertificates_ as withholdingCertificates };
+
+export type WithholdingCertificate = typeof withholdingCertificates_.$inferSelect;
+export type NewWithholdingCertificate = typeof withholdingCertificates_.$inferInsert;

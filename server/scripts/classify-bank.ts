@@ -30,6 +30,13 @@ console.info('\nPending by family (top 20)');
 for (const f of s.pendingByFamily) {
   console.info(`  ${String(f.count).padStart(5)}  ${money(f.cents).padStart(16)}  ${f.family}`);
 }
+const w = s.withholdings;
+console.info(
+  `\nWithholding split by tax: ${w.split} (from certificates only: ${w.fromCertificates}), exact: ${w.split - w.residuals.length}, with residue: ${w.residuals.length}`
+);
+for (const r of w.residuals.slice(0, 20)) {
+  console.info(`  #${r.transactionNumber}: residue ${money(r.cents)}`);
+}
 console.info(`\nStale manual: ${s.staleManual.length}`);
 for (const e of s.errors) console.info(`  ! #${e.transactionNumber}: ${e.message}`);
 console.info(`Sum mismatches: ${s.mismatches.length}`);

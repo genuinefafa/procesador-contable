@@ -5,6 +5,7 @@
 
 import { getDb } from '../database/db.js';
 import { BankRepository } from '../database/repositories/bank.js';
+import { WithholdingRepository } from '../database/repositories/withholding.js';
 import { BankSilverRepository } from '../database/repositories/bank-silver.js';
 import type { BankMovement, BankMovementLine, NewBankMovementLine } from '../database/schema.js';
 import {
@@ -14,6 +15,7 @@ import {
   movementKey,
   type BankRules,
   type ClassifiableMovement,
+  type WithholdingStats,
 } from './bank-classify.service.js';
 
 export type MovementStatus = 'classified' | 'pending' | 'stale_manual';
@@ -31,6 +33,8 @@ export interface ClassifySummary {
   pendingByFamily: Array<{ family: string; count: number; cents: number }>;
   staleManual: Array<{ account: string; transactionNumber: number; version: number }>;
   /** Movements whose lines do not add up (must be empty). */
+  /** Withholding split coverage (certificates). */
+  withholdings: WithholdingStats;
   mismatches: Array<{ account: string; transactionNumber: number; message: string }>;
   errors: Array<{ account: string; transactionNumber: number; message: string }>;
 }
@@ -88,6 +92,7 @@ function classifyIn(db: Db, options: { dry?: boolean; rules?: BankRules }): Clas
     rules,
     loans: silver.listLoans(),
     invoices: silver.listIssuedInvoices(),
+    withholdings: new WithholdingRepository(db).list(),
     usedInvoiceIds,
   });
 
@@ -99,6 +104,7 @@ function classifyIn(db: Db, options: { dry?: boolean; rules?: BankRules }): Clas
     pending: 0,
     byYear: {},
     pendingByFamily: [],
+    withholdings: result.withholdings,
     staleManual: [],
     mismatches: [],
     errors: result.errors.map((e) => ({

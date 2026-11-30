@@ -15,6 +15,7 @@ import type {
   Loan,
   LoanInstallment,
   IssuedInvoice,
+  WithholdingCertificate,
 } from '../database/schema.js';
 import { isBankCategory, type BankCategory } from './bank-categories.js';
 
@@ -73,6 +74,8 @@ export interface ClassifyContext {
   invoices: IssuedInvoice[];
   /** Invoices already linked to lines the classifier will not regenerate (manual). */
   usedInvoiceIds?: Set<number>;
+  /** Withholding certificates (constancias): split the withholding by tax. */
+  withholdings?: WithholdingCertificate[];
   /**
    * Movements that carry manual lines: not classified, but their `internos.fci` lines
    * still move the FCI position. Keyed by movementKey.
@@ -87,6 +90,16 @@ export interface ClassifyResult {
   pending: Array<{ movement: ClassifiableMovement; family: string }>;
   /** Movements that could not be classified consistently (e.g. loan total mismatch). */
   errors: Array<{ movement: ClassifiableMovement; message: string }>;
+  withholdings: WithholdingStats;
+}
+
+export interface WithholdingStats {
+  /** Collections whose withholding was split by tax using certificates. */
+  split: number;
+  /** Of those, collections rebuilt from certificates alone (no issued invoice). */
+  fromCertificates: number;
+  /** Certificates did not match total - net: the residue went to `impuestos.retenciones`. */
+  residuals: Array<{ account: string; transactionNumber: number; cents: number }>;
 }
 
 export function groupBy<T>(items: T[], key: (item: T) => string): Map<string, T[]> {
@@ -226,6 +239,7 @@ const GENERIC_RULES: GenericRule[] = [
     'financieros.comisiones'
   ),
   g('interest', /^(DEBITO LIQUIDACION INTERES|DEB LIQ INTER)/, 'expense', 'financieros.intereses'),
+  g('payroll', /^(PLAN ACREDITAMIENTO DE SUEL|ACREDITACION SUELDO SIST AB)/, 'expense', 'sueldos'),
   g('inversion', /^CREDITO M\.E\.P\./, 'internal', 'internos.inversion'),
   g('loan_disbursement', /^(LIQ PRESTAMOS|CRED PMO EMPR)/, 'internal', 'internos.prestamo_alta'),
   g('cheque_return', /^RECHAZO CHEQUE/, 'income', 'cobros.otros'),
@@ -311,7 +325,12 @@ export function classifyMovements(
   movements: ClassifiableMovement[],
   ctx: ClassifyContext
 ): ClassifyResult {
-  const result: ClassifyResult = { lines: new Map(), pending: [], errors: [] };
+  const result: ClassifyResult = {
+    lines: new Map(),
+    pending: [],
+    errors: [],
+    withholdings: { split: 0, fromCertificates: 0, residuals: [] },
+  };
   const used = new Set(ctx.usedInvoiceIds ?? []);
   // transaction_number is consecutive and chronological in both sources (the PDF seed was
   // numbered backwards preserving order), so ordering by it also orders the FCI position.
@@ -337,6 +356,8 @@ export function classifyMovements(
       installmentsByTx.set(k, [...(installmentsByTx.get(k) ?? []), { loan, inst }]);
     }
   }
+
+  const certs = { all: ctx.withholdings ?? [], used: new Set<number>() };
 
   // FCI position per account, in cents.
   const fciPosition = new Map<string, number>();
@@ -383,7 +404,9 @@ export function classifyMovements(
 
     // (2) issued invoice
     if (!lines && cents > 0 && FCE_CONCEPT_RE.test(concept)) {
-      lines = invoiceLines(m, cents, taxId, ctx.invoices, used);
+      lines =
+        invoiceLines(m, cents, taxId, ctx.invoices, used, certs, result.withholdings) ??
+        certificateLines(m, cents, taxId, certs, result.withholdings);
     }
 
     // (3) private rules
@@ -463,7 +486,9 @@ function invoiceLines(
   cents: number,
   taxId: string | null,
   invoices: IssuedInvoice[],
-  used: Set<number>
+  used: Set<number>,
+  certs: CertState,
+  stats: WithholdingStats
 ): ClassifiedLine[] | null {
   const day = dayNumber(m.date);
   const end = monthEnd(m.date);
@@ -509,16 +534,154 @@ function invoiceLines(
     ),
   ];
   if (total !== cents) {
-    out.push(
-      line(cents - total, 'tax_credit', 'impuestos.retenciones', 'invoice', {
-        counterpartTaxId: inv.receiverDocNumber ?? taxId,
-        description: `Retenciones factura ${number}`,
-        issuedInvoiceId: inv.id,
-        ruleKey: 'fce',
+    const invCerts = certs.all.filter(
+      (c) =>
+        c.agentTaxId === inv.receiverDocNumber &&
+        c.invoicePointOfSale === inv.pointOfSale &&
+        c.invoiceNumber === inv.invoiceNumber &&
+        !certs.used.has(c.id)
+    );
+    const taxLines = withholdingLines(invCerts, certs, cents - total, {
+      counterpartTaxId: inv.receiverDocNumber ?? taxId,
+      issuedInvoiceId: inv.id,
+      what: `factura ${number}`,
+    });
+    if (taxLines) {
+      out.push(...taxLines.lines);
+      stats.split++;
+      if (taxLines.residual !== 0) {
+        stats.residuals.push({
+          account: m.account,
+          transactionNumber: m.transactionNumber,
+          cents: taxLines.residual,
+        });
+      }
+    } else {
+      out.push(
+        line(cents - total, 'tax_credit', 'impuestos.retenciones', 'invoice', {
+          counterpartTaxId: inv.receiverDocNumber ?? taxId,
+          description: `Retenciones factura ${number}`,
+          issuedInvoiceId: inv.id,
+          ruleKey: 'fce',
+        })
+      );
+    }
+  }
+  return out;
+}
+
+interface CertState {
+  all: WithholdingCertificate[];
+  used: Set<number>;
+}
+
+const TAX_CATEGORY = {
+  iva: 'impuestos.iva',
+  iibb: 'impuestos.iibb',
+  ganancias: 'impuestos.ganancias',
+  suss: 'impuestos.suss',
+} as const;
+
+/**
+ * One tax_credit line per tax from the certificates; if they do not add up to the
+ * withholding (`expected`, negative cents) the difference goes to `impuestos.retenciones`.
+ */
+function withholdingLines(
+  list: WithholdingCertificate[],
+  state: CertState,
+  expected: number,
+  base: { counterpartTaxId: string | null; issuedInvoiceId: number | null; what: string }
+): { lines: ClassifiedLine[]; residual: number } | null {
+  if (list.length === 0) return null;
+  const byTax = new Map<WithholdingCertificate['tax'], { cents: number; numbers: string[] }>();
+  for (const c of list) {
+    state.used.add(c.id);
+    const e = byTax.get(c.tax) ?? { cents: 0, numbers: [] };
+    e.cents += toCents(c.amount);
+    e.numbers.push(c.certificateNumber);
+    byTax.set(c.tax, e);
+  }
+  const lines = [...byTax.entries()].map(([tax, e]) =>
+    line(-e.cents, 'tax_credit', TAX_CATEGORY[tax], 'invoice', {
+      counterpartTaxId: base.counterpartTaxId,
+      description: `Retención ${tax.toUpperCase()} ${base.what} (constancia ${e.numbers.join(', ')})`,
+      issuedInvoiceId: base.issuedInvoiceId,
+      ruleKey: 'fce:withholding',
+    })
+  );
+  const residual = expected - lines.reduce((s, l) => s + l.cents, 0);
+  if (residual !== 0) {
+    lines.push(
+      line(residual, 'tax_credit', 'impuestos.retenciones', 'invoice', {
+        counterpartTaxId: base.counterpartTaxId,
+        description: `Ajuste de retenciones ${base.what}`,
+        issuedInvoiceId: base.issuedInvoiceId,
+        ruleKey: 'fce:withholding:adjustment',
       })
     );
   }
-  return out;
+  return { lines, residual };
+}
+
+/**
+ * Collections with no issued invoice (before 2025): rebuilt from the certificates of an
+ * agent paid within +-3 days. Total = credited net + withholdings.
+ */
+function certificateLines(
+  m: ClassifiableMovement,
+  cents: number,
+  taxId: string | null,
+  certs: CertState,
+  stats: WithholdingStats
+): ClassifiedLine[] | null {
+  const day = dayNumber(m.date);
+  const groups = new Map<string, WithholdingCertificate[]>();
+  for (const c of certs.all) {
+    if (certs.used.has(c.id)) continue;
+    if (taxId && c.agentTaxId !== taxId) continue;
+    if (Math.abs(dayNumber(c.paymentDate) - day) > 3) continue;
+    const k = `${c.agentTaxId}|${c.paymentDate}`;
+    groups.set(k, [...(groups.get(k) ?? []), c]);
+  }
+  const candidates = [...groups.values()]
+    .map((list) => {
+      const withheld = list.reduce((s, c) => s + toCents(c.amount), 0);
+      const ratio = cents / (cents + withheld);
+      return { list, withheld, ratio, dayGap: Math.abs(dayNumber(list[0]!.paymentDate) - day) };
+    })
+    .filter((c) => c.ratio >= 0.7 && c.ratio <= 1)
+    .sort(
+      (a, b) =>
+        a.dayGap - b.dayGap ||
+        Math.abs(a.ratio - FCE_TARGET_RATIO) - Math.abs(b.ratio - FCE_TARGET_RATIO)
+    );
+  const best = candidates[0];
+  if (!best || (!taxId && candidates.length > 1)) return null;
+  const agent = best.list[0]!.agentTaxId;
+  const invoices = [
+    ...new Set(
+      best.list.map(
+        (c) =>
+          `${c.invoiceType ?? 'Comprobante'} ${String(c.invoicePointOfSale).padStart(4, '0')}-${String(c.invoiceNumber).padStart(8, '0')}`
+      )
+    ),
+  ];
+  const what = invoices.join(', ');
+  const tax = withholdingLines(best.list, certs, -best.withheld, {
+    counterpartTaxId: agent,
+    issuedInvoiceId: null,
+    what,
+  })!;
+  stats.split++;
+  stats.fromCertificates++;
+  return [
+    line(cents + best.withheld, 'income', 'cobros.servicios', 'invoice', {
+      counterpartTaxId: agent,
+      description: what,
+      ruleKey: 'fce:certificates',
+    }),
+    ...tax.lines,
+  ];
 }
 
 function fciLines(
