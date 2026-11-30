@@ -72,7 +72,7 @@ function cellValue(v: ExcelJS.CellValue): unknown {
 
 const text = (v: unknown): string | null => {
   if (v == null) return null;
-  const s = String(v).trim();
+  const s = (typeof v === 'string' || typeof v === 'number' ? String(v) : '').trim();
   return s === '' ? null : s;
 };
 const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
