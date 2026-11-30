@@ -679,3 +679,100 @@ export type NewFile = typeof files_.$inferInsert;
 
 export type FileExtractionResult = typeof fileExtractionResults_.$inferSelect;
 export type NewFileExtractionResult = typeof fileExtractionResults_.$inferInsert;
+
+// =============================================================================
+// BANK STATEMENTS - silver layer: each bronze movement (latest version) is split
+// into lines that add up exactly to its amount. Automatic lines are recomputed
+// (deleted and regenerated); `manual` lines are never touched by a recompute.
+// =============================================================================
+
+export const BANK_LINE_CLASSES = ['income', 'expense', 'internal', 'tax_credit', 'refund'] as const;
+export type BankLineClass = (typeof BANK_LINE_CLASSES)[number];
+
+export const BANK_LINE_ORIGINS = ['rule', 'loan', 'invoice', 'fci', 'manual'] as const;
+export type BankLineOrigin = (typeof BANK_LINE_ORIGINS)[number];
+
+const loans_ = sqliteTable(
+  'loans',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    account: text('account').notNull(),
+    operation: text('operation').notNull(), // free text id, e.g. "covid-2020"
+    name: text('name').notNull(),
+    disbursedAt: text('disbursed_at').notNull(), // YYYY-MM-DD
+    principal: real('principal').notNull(),
+    disbursementTransactionNumber: integer('disbursement_transaction_number'),
+    estimated: integer('estimated', { mode: 'boolean' }).notNull().default(false),
+  },
+  (table) => ({
+    uniqueOperation: uniqueIndex('unique_loan_operation').on(table.operation),
+  })
+);
+
+export { loans_ as loans };
+
+const loanInstallments_ = sqliteTable(
+  'loan_installments',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    loanId: integer('loan_id')
+      .notNull()
+      .references(() => loans_.id),
+    number: integer('number').notNull(),
+    dueDate: text('due_date').notNull(),
+    transactionNumber: integer('transaction_number'), // bronze debit that pays it
+    capital: real('capital').notNull().default(0),
+    interest: real('interest').notNull().default(0),
+    vat: real('vat').notNull().default(0),
+    vatExtra: real('vat_extra').notNull().default(0),
+    stampTax: real('stamp_tax').notNull().default(0),
+    penalty: real('penalty').notNull().default(0),
+    penaltyVat: real('penalty_vat').notNull().default(0),
+    total: real('total').notNull(),
+    estimated: integer('estimated', { mode: 'boolean' }).notNull().default(false),
+  },
+  (table) => ({
+    loanIdx: index('idx_loan_installments_loan').on(table.loanId),
+    txIdx: index('idx_loan_installments_tx').on(table.transactionNumber),
+  })
+);
+
+export { loanInstallments_ as loanInstallments };
+
+const bankMovementLines_ = sqliteTable(
+  'bank_movement_lines',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    account: text('account').notNull(),
+    transactionNumber: integer('transaction_number').notNull(),
+    version: integer('version').notNull(), // bronze version the line was computed on
+    class: text('class', { enum: BANK_LINE_CLASSES }).notNull(),
+    category: text('category').notNull(), // group.sub, see bank-categories.ts
+    amount: real('amount').notNull(), // signed like the movement
+    counterpartTaxId: text('counterpart_tax_id'),
+    description: text('description'),
+    issuedInvoiceId: integer('issued_invoice_id').references(() => issuedInvoices_.id),
+    loanInstallmentId: integer('loan_installment_id').references(() => loanInstallments_.id),
+    origin: text('origin', { enum: BANK_LINE_ORIGINS }).notNull(),
+    ruleKey: text('rule_key'),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`CURRENT_TIMESTAMP`),
+  },
+  (table) => ({
+    movementIdx: index('idx_bank_movement_lines_movement').on(
+      table.account,
+      table.transactionNumber
+    ),
+    invoiceIdx: index('idx_bank_movement_lines_invoice').on(table.issuedInvoiceId),
+  })
+);
+
+export { bankMovementLines_ as bankMovementLines };
+
+export type Loan = typeof loans_.$inferSelect;
+export type NewLoan = typeof loans_.$inferInsert;
+export type LoanInstallment = typeof loanInstallments_.$inferSelect;
+export type NewLoanInstallment = typeof loanInstallments_.$inferInsert;
+export type BankMovementLine = typeof bankMovementLines_.$inferSelect;
+export type NewBankMovementLine = typeof bankMovementLines_.$inferInsert;
