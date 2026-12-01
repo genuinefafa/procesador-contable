@@ -91,7 +91,8 @@ bankRouter.get('/movements', (c) => {
     ])
   );
   const movements = rows
-    .map((m) => {
+    // `raw` stays out of the list (about 2 MB for the whole window); the detail has it.
+    .map(({ raw: _raw, ...m }) => {
       const key = movementKey(m.account, m.transactionNumber);
       const superseded = m.version < (latest.get(key) ?? m.version);
       const all: BankMovementLine[] = superseded ? [] : (byKey.get(key) ?? []);
