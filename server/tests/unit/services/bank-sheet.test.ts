@@ -165,6 +165,68 @@ describe('sheet row matching', () => {
     const { matches } = matchSheetRows([row('2026-03-10', -102300)], [m(1, '2026-03-10', -1022)]);
     expect(matches).toHaveLength(0);
   });
+
+  const pairs = (
+    matches: ReturnType<typeof matchSheetRows>['matches']
+  ): Record<string, string | null> =>
+    Object.fromEntries(
+      matches.map((x) => [x.movement.transactionNumber, x.row.bankDescription ?? x.row.description])
+    );
+
+  it('same amount, same day: pairs by TR. number, never across different numbers', () => {
+    const tr = (n: string): SheetRow => ({
+      ...row('2026-03-10', -100000),
+      bankDescription: `TR.${n} A 0001/00000002/01`,
+    });
+    // PDF concepts are cut at 27 characters
+    const movs = [
+      { ...m(1, '2026-03-10', -1000), concept: 'TR.300  A 0001/00000003/0' },
+      { ...m(2, '2026-03-10', -1000), concept: 'TR.100  A 0001/00000001/01' },
+      { ...m(3, '2026-03-10', -1000), concept: 'TR.200  A 0001/00000002/01' },
+    ];
+    const { matches, unmatchedRows } = matchSheetRows([tr('100'), tr('200'), tr('300')], movs);
+    expect(pairs(matches)).toEqual({
+      1: 'TR.300 A 0001/00000002/01',
+      2: 'TR.100 A 0001/00000002/01',
+      3: 'TR.200 A 0001/00000002/01',
+    });
+    expect(unmatchedRows).toHaveLength(0);
+
+    // the only candidate has another TR. number: no hint rather than a wrong one
+    const lone = matchSheetRows([tr('100')], [movs[2]!]);
+    expect(lone.matches).toHaveLength(0);
+  });
+
+  it('same amount, same day: prefers the row whose CUIT or DNI is the counterpart', () => {
+    const desc = (d: string): SheetRow => ({ ...row('2026-03-10', -100000), description: d });
+    const movs = [
+      { ...m(1, '2026-03-10', -1000), counterpartTaxId: '20123456789' },
+      { ...m(2, '2026-03-10', -1000), counterpartTaxId: '27222222223' },
+      { ...m(3, '2026-03-10', -1000), counterpartTaxId: '30333333334' },
+    ];
+    const rows = [
+      desc('Proveedor 30-33333333-4'),
+      desc('Sueldo DNI 22222222'),
+      desc('Sueldo 20123456789'),
+    ];
+    // an 11 digit CUIT, a bare DNI and a CUIT with dashes (its DNI matches)
+    const { matches } = matchSheetRows(rows, movs);
+    expect(pairs(matches)).toEqual({
+      1: 'Sueldo 20123456789',
+      2: 'Sueldo DNI 22222222',
+      3: 'Proveedor 30-33333333-4',
+    });
+
+    // two rows, two movements, sheet order reversed
+    const two = matchSheetRows([rows[2]!, rows[0]!], [movs[2]!, movs[0]!]);
+    expect(pairs(two.matches)).toEqual({ 1: 'Sueldo 20123456789', 3: 'Proveedor 30-33333333-4' });
+  });
+
+  it('a CUIT mismatch lowers the priority but still pairs when nothing else fits', () => {
+    const r = { ...row('2026-03-12', -100000), description: 'pago 20999999999' };
+    const mv = { ...m(1, '2026-03-10', -1000), counterpartTaxId: '20123456789' };
+    expect(matchSheetRows([r], [mv]).matches).toHaveLength(1);
+  });
 });
 
 describe('confidence', () => {

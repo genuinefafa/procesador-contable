@@ -24,6 +24,9 @@ export interface SheetMovement {
   transactionNumber: number;
   date: string;
   amount: number;
+  /** Bank concept; old PDF concepts are cut at 27 characters but keep the TR. number. */
+  concept?: string | null;
+  counterpartTaxId?: string | null; // digits only
 }
 
 export const SHEET_MATCH_DAYS = 5;
@@ -31,11 +34,37 @@ export const SHEET_MATCH_DAYS = 5;
 const DAY = 86_400_000;
 const dayNumber = (iso: string): number => Math.floor(Date.parse(`${iso}T00:00:00Z`) / DAY);
 
+const trNumber = (s: string | null | undefined): string | null =>
+  /TR\.(\d+)/.exec(s ?? '')?.[1] ?? null;
+
+/** Both sides carry a TR. number and they differ: never the same transfer. */
+function trConflict(row: SheetRow, m: SheetMovement): boolean {
+  const a = trNumber(row.bankDescription);
+  const b = trNumber(m.concept);
+  return a !== null && b !== null && a !== b;
+}
+
+/**
+ * Tax id signal of the internal description against the counterpart: 0 a CUIT (11 digits)
+ * or a DNI (7-8 digits, inside the CUIT) matches, 2 it has ids and none matches, 1 nothing
+ * to compare. A mismatch lowers the priority; it does not discard the pair.
+ */
+function taxIdSignal(row: SheetRow, m: SheetMovement): 0 | 1 | 2 {
+  const cuit = m.counterpartTaxId;
+  const ids = (row.description ?? '').match(/\b\d{7,11}\b/g);
+  if (!cuit || !ids) return 1;
+  const hit = ids.some(
+    (i) => i === cuit || (i.length <= 8 && i.padStart(8, '0') === cuit.slice(2, 10))
+  );
+  return hit ? 0 : 2;
+}
+
 /**
  * Pass 1: same amount to the cent. Pass 2 (what is left): amount within less than $1,
  * same sign (rows typed without cents: whole-peso rows only). Both need a date within +-5 days.
- * Pairs go from the closest to the farthest (amount difference first in pass 2, then
- * dates): each row is used once and each movement gets one row.
+ * Rows whose TR. number differs from the movement's never pair. Pairs go from the closest
+ * to the farthest: amount difference, then the tax id signal, then dates; each row is used
+ * once and each movement gets one row.
  */
 export function matchSheetRows(
   rows: SheetRow[],
@@ -48,7 +77,7 @@ export function matchSheetRows(
   const usedR = new Set<number>();
   const matches: Array<{ movement: SheetMovement; row: SheetRow; pass: 1 | 2 }> = [];
   for (const pass of [1, 2] as const) {
-    const pairs: Array<{ diff: number; gap: number; mi: number; ri: number }> = [];
+    const pairs: Array<{ diff: number; signal: number; gap: number; mi: number; ri: number }> = [];
     movements.forEach((m, mi) => {
       if (usedM.has(mi)) return;
       const mc = toCents(m.amount);
@@ -66,10 +95,14 @@ export function matchSheetRows(
           return;
         }
         const gap = Math.abs(dayNumber(r.date) - dayNumber(m.date));
-        if (gap <= SHEET_MATCH_DAYS) pairs.push({ diff, gap, mi, ri });
+        if (gap > SHEET_MATCH_DAYS || trConflict(r, m)) return;
+        pairs.push({ diff, signal: taxIdSignal(r, m), gap, mi, ri });
       });
     });
-    pairs.sort((a, b) => a.diff - b.diff || a.gap - b.gap || a.mi - b.mi || a.ri - b.ri);
+    pairs.sort(
+      (a, b) =>
+        a.diff - b.diff || a.signal - b.signal || a.gap - b.gap || a.mi - b.mi || a.ri - b.ri
+    );
     for (const p of pairs) {
       if (usedM.has(p.mi) || usedR.has(p.ri)) continue;
       usedM.add(p.mi);
