@@ -18,9 +18,11 @@
     onchange: (key: string) => void;
     /** Overridable for tests */
     now?: Date;
+    /** First year offered; by default the last six years */
+    minYear?: number;
   }
 
-  let { period, onchange, now = new Date() }: Props = $props();
+  let { period, onchange, now = new Date(), minYear }: Props = $props();
 
   const parsed = $derived(
     parsePeriod(period) ?? { kind: 'year' as PeriodKind, year: now.getFullYear() }
@@ -35,7 +37,8 @@
   // Current year back five years, always including the selected one
   const years = $derived.by(() => {
     const current = now.getFullYear();
-    const list = Array.from({ length: 6 }, (_, i) => current - i);
+    const length = minYear != null ? Math.max(1, current - minYear + 1) : 6;
+    const list = Array.from({ length }, (_, i) => current - i);
     if (!list.includes(parsed.year)) list.push(parsed.year);
     return list.sort((a, b) => b - a);
   });
