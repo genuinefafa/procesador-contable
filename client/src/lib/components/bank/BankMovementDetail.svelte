@@ -118,10 +118,11 @@
     </button>
   </header>
 
-  {#if loading && !detail}
-    <p class="state"><Loader2 size={16} class="spin" /> Cargando…</p>
-  {:else if error}
+  {#if error}
     <p class="state error">{error}</p>
+  {:else if loading || detail?.transactionNumber !== transactionNumber}
+    <!-- Never show the previous movement under the new number while paging -->
+    <p class="state"><Loader2 size={16} class="spin" /> Cargando…</p>
   {:else if detail}
     {@const d = detail}
     <section class="summary">

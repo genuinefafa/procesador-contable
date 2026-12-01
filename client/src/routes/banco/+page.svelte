@@ -93,7 +93,10 @@
   onMount(load);
 
   function navigate(next: Partial<BankFilters>, mov: number | null = selected) {
-    goto(bankFiltersQuery({ ...filters, ...next }, mov), {
+    // A pending search would otherwise fire later and undo this change
+    clearTimeout(typing);
+    lastUrlQuery = next.q ?? query;
+    goto(bankFiltersQuery({ ...filters, q: query, ...next }, mov), {
       keepFocus: true,
       noScroll: true,
     });
