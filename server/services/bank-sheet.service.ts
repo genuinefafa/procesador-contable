@@ -51,7 +51,8 @@ function trConflict(row: SheetRow, m: SheetMovement): boolean {
  */
 function taxIdSignal(row: SheetRow, m: SheetMovement): 0 | 1 | 2 {
   const cuit = m.counterpartTaxId;
-  const ids = (row.description ?? '').match(/\b\d{7,11}\b/g);
+  // 9-10 digits (invoice numbers and the like) are neither
+  const ids = (row.description ?? '').match(/\b(\d{11}|\d{7,8})\b/g);
   if (!cuit || !ids) return 1;
   const hit = ids.some(
     (i) => i === cuit || (i.length <= 8 && i.padStart(8, '0') === cuit.slice(2, 10))

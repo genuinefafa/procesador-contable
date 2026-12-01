@@ -222,6 +222,16 @@ describe('sheet row matching', () => {
     expect(pairs(two.matches)).toEqual({ 1: 'Sueldo 20123456789', 3: 'Proveedor 30-33333333-4' });
   });
 
+  it('ignores 9-10 digit numbers, which are neither a CUIT nor a DNI', () => {
+    // without the filter the invoice number counts as a mismatch and the row a day off wins
+    const rows = [
+      { ...row('2026-03-10', -100000), description: 'FAC 0002-000000077' },
+      { ...row('2026-03-11', -100000), description: 'otro pago' },
+    ];
+    const mv = { ...m(1, '2026-03-10', -1000), counterpartTaxId: '30111111118' };
+    expect(pairs(matchSheetRows(rows, [mv]).matches)).toEqual({ 1: 'FAC 0002-000000077' });
+  });
+
   it('a CUIT mismatch lowers the priority but still pairs when nothing else fits', () => {
     const r = { ...row('2026-03-12', -100000), description: 'pago 20999999999' };
     const mv = { ...m(1, '2026-03-10', -1000), counterpartTaxId: '20123456789' };
