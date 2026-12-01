@@ -45,9 +45,15 @@
     {#each groups as group (group.month)}
       <tbody>
         <tr class="month-row">
-          <th colspan="5" scope="rowgroup">{monthTitle(group.month)}</th>
-          <td class="num month-balance">{formatCurrency(group.closing)}</td>
-          <td class="muted">{group.movements.length} movimientos</td>
+          <th colspan="7" scope="rowgroup">
+            <div class="month-head">
+              <span class="month-title">{monthTitle(group.month)}</span>
+              <span class="month-count">{group.movements.length} movimientos</span>
+              <span class="month-balance">
+                Saldo de cierre <strong>{formatCurrency(group.closing)}</strong>
+              </span>
+            </div>
+          </th>
         </tr>
         {#each group.movements as m (m.transactionNumber)}
           {@const summary = classificationSummary(m.lines, categoryLabels, classLabels)}
@@ -151,22 +157,45 @@
     font-size: var(--font-size-xs);
   }
 
-  .month-row th,
-  .month-row td {
-    background: var(--color-neutral-50);
-    padding-top: var(--spacing-3);
+  .month-row th {
+    padding: var(--spacing-6) var(--spacing-3) var(--spacing-2);
+    background: var(--color-surface);
+    border-bottom: 2px solid var(--color-border);
+    text-align: left;
+    font-weight: var(--font-weight-normal);
+  }
+
+  tbody:first-of-type .month-row th {
+    padding-top: var(--spacing-4);
+  }
+
+  .month-head {
+    display: flex;
+    align-items: baseline;
+    gap: var(--spacing-3);
+  }
+
+  .month-title {
+    font-size: var(--font-size-lg);
     font-weight: var(--font-weight-semibold);
     color: var(--color-text-primary);
-    text-align: left;
   }
 
-  .month-row .month-balance {
-    text-align: right;
-  }
-
-  .month-row td.muted {
-    font-weight: var(--font-weight-normal);
+  .month-count {
+    font-size: var(--font-size-xs);
     color: var(--color-text-tertiary);
+  }
+
+  .month-balance {
+    margin-left: auto;
+    font-size: var(--font-size-sm);
+    color: var(--color-text-secondary);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .month-balance strong {
+    color: var(--color-text-primary);
+    font-weight: var(--font-weight-semibold);
   }
 
   .row {

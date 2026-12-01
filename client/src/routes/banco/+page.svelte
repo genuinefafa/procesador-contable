@@ -6,7 +6,7 @@
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
-  import { Button } from '$lib/components/ui';
+  import { Button, FilterSelect } from '$lib/components/ui';
   import { FileUp, Loader2, Search, X } from '$lib/components/icons';
   import PeriodSelector from '$lib/components/dashboard/PeriodSelector.svelte';
   import BankImportDialog from '$lib/components/bank/BankImportDialog.svelte';
@@ -183,50 +183,30 @@
       onchange={(period) => navigate({ period }, null)}
     />
     <div class="selects">
-      <label>
-        <span class="visually-hidden">Estado</span>
-        <select
-          value={filters.status ?? ''}
-          onchange={(e) =>
-            navigate({
-              status: ((e.currentTarget as HTMLSelectElement).value ||
-                null) as BankFilters['status'],
-            })}
-        >
-          <option value="">Todos los estados</option>
-          {#each FILTER_STATUSES as s (s)}
-            <option value={s}>{STATUS_LABELS[s]}</option>
-          {/each}
-        </select>
-      </label>
-      <label>
-        <span class="visually-hidden">Clase</span>
-        <select
-          value={filters.cls ?? ''}
-          onchange={(e) =>
-            navigate({
-              cls: ((e.currentTarget as HTMLSelectElement).value || null) as BankFilters['cls'],
-              cat: null,
-            })}
-        >
-          <option value="">Todas las clases</option>
-          {#each catalog.classes as c (c.key)}
-            <option value={c.key}>{c.label}</option>
-          {/each}
-        </select>
-      </label>
-      <label>
-        <span class="visually-hidden">Categoría</span>
-        <select
-          value={filters.cat ?? ''}
-          onchange={(e) => navigate({ cat: (e.currentTarget as HTMLSelectElement).value || null })}
-        >
-          <option value="">Todas las categorías</option>
-          {#each categoriesForClass as c (c.key)}
-            <option value={c.key}>{c.label}</option>
-          {/each}
-        </select>
-      </label>
+      <FilterSelect
+        label="Estado"
+        placeholder="Todos los estados"
+        clearable
+        options={FILTER_STATUSES.map((s) => ({ value: s, label: STATUS_LABELS[s] }))}
+        value={filters.status}
+        onchange={(v) => navigate({ status: v as BankFilters['status'] })}
+      />
+      <FilterSelect
+        label="Clase"
+        placeholder="Todas las clases"
+        clearable
+        options={catalog.classes.map((c) => ({ value: c.key, label: c.label }))}
+        value={filters.cls}
+        onchange={(v) => navigate({ cls: v as BankFilters['cls'], cat: null })}
+      />
+      <FilterSelect
+        label="Categoría"
+        placeholder="Todas las categorías"
+        clearable
+        options={categoriesForClass.map((c) => ({ value: c.key, label: c.label }))}
+        value={filters.cat}
+        onchange={(v) => navigate({ cat: v })}
+      />
       <label class="search">
         <Search size={14} />
         <span class="visually-hidden">Buscar</span>
@@ -338,25 +318,30 @@
     gap: var(--spacing-2);
   }
 
-  select,
-  input {
-    padding: var(--spacing-1) var(--spacing-2);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-base);
-    background: var(--color-surface);
-    color: var(--color-text-primary);
-    font-size: var(--font-size-sm);
-  }
-
+  /* Same height and radius as FilterSelect and Button size="sm" */
   .search {
     display: inline-flex;
     align-items: center;
-    gap: var(--spacing-1);
-    padding-left: var(--spacing-2);
+    gap: var(--spacing-2);
+    height: var(--spacing-8);
+    padding: 0 var(--spacing-3);
     border: 1px solid var(--color-border);
-    border-radius: var(--radius-base);
+    border-radius: var(--radius-md);
     background: var(--color-surface);
     color: var(--color-text-tertiary);
+    transition: border-color var(--transition-base);
+  }
+
+  .search:focus-within {
+    border-color: var(--color-primary-400);
+  }
+
+  .search input {
+    padding: 0;
+    background: transparent;
+    color: var(--color-text-primary);
+    font-family: var(--font-sans);
+    font-size: var(--font-size-sm);
   }
 
   .search input {
