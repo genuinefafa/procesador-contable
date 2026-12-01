@@ -37,8 +37,21 @@ bankRouter.post('/imports', async (c) => {
   }
   try {
     const bytes = Buffer.from(await file.arrayBuffer());
-    const result = new BankImportService().importFile(bytes, file.name);
-    return c.json({ success: true, ...result });
+    const result = new BankImportService().importAndStore(bytes);
+    // Classify only when bronze changed; manual lines are kept by the classifier.
+    let classification = null;
+    if (result.newRows + result.changedRows > 0) {
+      const summary = runClassification();
+      classification = {
+        persisted: summary.persisted,
+        classified: summary.classified,
+        pending: summary.pending,
+        classifiedLow: summary.classifiedLow.total,
+        staleManual: summary.staleManual.length,
+        mismatches: summary.mismatches.length,
+      };
+    }
+    return c.json({ success: true, ...result, classification });
   } catch (error) {
     if (error instanceof BankParseError) {
       return c.json({ success: false, error: error.message }, 400);
@@ -102,6 +115,98 @@ bankRouter.get('/movements', (c) => {
     })
     .filter((m) => !status || m.status === status);
   return c.json({ success: true, count: movements.length, movements });
+});
+
+// GET /api/bank/movements/:account/:transactionNumber: every version with its
+// import, the current lines with what they link to, and the sheet hint.
+bankRouter.get('/movements/:account/:transactionNumber', (c) => {
+  const params = BankLinesParamsSchema.safeParse(c.req.param());
+  if (!params.success) {
+    return c.json(formatZodError(params.error), 400);
+  }
+  const { account, transactionNumber } = params.data;
+  const bronze = new BankRepository();
+  const versions = bronze
+    .listMovements({ allVersions: true })
+    .filter((m) => m.account === account && m.transactionNumber === transactionNumber);
+  const current = versions.at(-1);
+  if (!current) {
+    return c.json({ success: false, error: 'Movimiento no encontrado' }, 404);
+  }
+  const imports = new Map(bronze.listImports().map((i) => [i.id, i]));
+  const silver = new BankSilverRepository();
+  const lines = silver
+    .listLines()
+    .filter(
+      (l) =>
+        l.account === account &&
+        l.transactionNumber === transactionNumber &&
+        (l.version === current.version || l.origin === 'manual')
+    );
+  const invoices = new Map(silver.listIssuedInvoices().map((i) => [i.id, i]));
+  const installments = new Map(
+    silver
+      .listLoans()
+      .flatMap(({ loan, installments }) =>
+        installments.map((i) => [i.id, { loan, installment: i }] as const)
+      )
+  );
+  const hint = new BankSheetRepository()
+    .list()
+    .find((h) => h.account === account && h.transactionNumber === transactionNumber);
+  return c.json({
+    success: true,
+    movement: {
+      ...current,
+      status: movementStatus(current, lines),
+      versions: versions.map((v) => {
+        const imp = imports.get(v.importId);
+        return {
+          ...v,
+          import: imp
+            ? { id: imp.id, filename: imp.filename, importedAt: imp.importedAt, source: imp.source }
+            : null,
+        };
+      }),
+      lines: lines.map((l) => {
+        const invoice = l.issuedInvoiceId != null ? invoices.get(l.issuedInvoiceId) : undefined;
+        const inst =
+          l.loanInstallmentId != null ? installments.get(l.loanInstallmentId) : undefined;
+        return {
+          ...l,
+          invoice: invoice
+            ? {
+                id: invoice.id,
+                issueDate: invoice.issueDate,
+                invoiceType: invoice.invoiceType,
+                pointOfSale: invoice.pointOfSale,
+                invoiceNumber: invoice.invoiceNumber,
+                receiverName: invoice.receiverName,
+                total: invoice.total,
+              }
+            : null,
+          installment: inst
+            ? {
+                id: inst.installment.id,
+                number: inst.installment.number,
+                dueDate: inst.installment.dueDate,
+                loanName: inst.loan.name,
+                estimated: inst.installment.estimated,
+              }
+            : null,
+        };
+      }),
+      sheetHint: hint
+        ? {
+            date: hint.sheetDate,
+            description: hint.sheetDescription,
+            bankDescription: hint.sheetBankDescription,
+            cat: hint.sheetCat,
+            amount: hint.sheetAmount,
+          }
+        : null,
+    },
+  });
 });
 
 // GET /api/bank/categories
