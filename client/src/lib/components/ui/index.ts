@@ -5,3 +5,4 @@ export { default as Tabs } from './Tabs.svelte';
 export { default as Dropdown } from './Dropdown.svelte';
 export { default as SelectDropdown } from './SelectDropdown.svelte';
 export { default as Sidebar } from './Sidebar.svelte';
+export { default as FilterSelect } from './FilterSelect.svelte';

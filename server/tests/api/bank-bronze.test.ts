@@ -12,7 +12,9 @@ import { BankRepository } from '../../database/repositories/bank.js';
 import { parseIcbcApiJson } from '../../parsers/icbc-api.js';
 import { parseIcbcStatementText } from '../../parsers/icbc-pdf.js';
 import { formatBankAmount, parseBankAmount } from '../../parsers/icbc-types.js';
-import { BankImportService } from '../../services/bank-import.service.js';
+import { BankImportService, bankDataDir } from '../../services/bank-import.service.js';
+import { existsSync, readFileSync, readdirSync } from 'fs';
+import { join } from 'path';
 import { app } from '../../http/app.js';
 
 const ACCOUNT = '0001/00000001/01';
@@ -321,7 +323,27 @@ describe('bronze import', () => {
     };
     const ok = await post(JSON.stringify(response([element(1)])), 'api.json');
     expect(ok.status).toBe(200);
-    expect(await ok.json()).toMatchObject({ success: true, newRows: 1 });
+    const okBody = (await ok.json()) as { storedAs: string; classification: unknown };
+    expect(okBody).toMatchObject({
+      success: true,
+      newRows: 1,
+      storedAs: expect.stringMatching(
+        /^bank\/icbc\/movimientos\/2026-03-10_2026-03-10-bajado-\d{4}-\d{2}-\d{2}-\d{6}\.json$/
+      ),
+      classification: { persisted: true },
+    });
+    expect(readFileSync(join(bankDataDir(), okBody.storedAs), 'utf-8')).toBe(
+      JSON.stringify(response([element(1)]))
+    );
+    // Same file again: nothing imported, but the raw copy is kept under a new name
+    const again = (await (await post(JSON.stringify(response([element(1)])), 'x.json')).json()) as {
+      alreadyImported: boolean;
+      storedAs: string;
+      classification: unknown;
+    };
+    expect(again).toMatchObject({ alreadyImported: true, classification: null });
+    expect(again.storedAs).not.toBe(okBody.storedAs);
+    expect(existsSync(join(bankDataDir(), again.storedAs))).toBe(true);
     const pdf = await post('%PDF-1.4 ...', 'resumen.pdf');
     expect(pdf.status).toBe(400);
     expect(await pdf.json()).toMatchObject({ error: expect.stringContaining('se convierten') });
@@ -335,7 +357,37 @@ describe('bronze import', () => {
     const imports = await app.request('/api/bank/imports');
     expect(await imports.json()).toMatchObject({
       count: 2,
-      imports: [{ filename: 'api.json' }, { filename: 'b.json' }],
+      imports: [
+        { filename: expect.stringMatching(/^bank\/icbc\/movimientos\//) },
+        { filename: expect.stringMatching(/^bank\/icbc\/movimientos\//) },
+      ],
     });
+
+    const detail = await app.request(`/api/bank/movements/${encodeURIComponent(ACCOUNT)}/1`);
+    expect(detail.status).toBe(200);
+    expect(await detail.json()).toMatchObject({
+      success: true,
+      movement: {
+        transactionNumber: 1,
+        version: 2,
+        reason: 'FACTURA',
+        versions: [
+          { version: 1, import: { filename: expect.stringMatching(/^bank\//) } },
+          { version: 2, import: { filename: expect.stringMatching(/^bank\//) } },
+        ],
+      },
+    });
+    expect(
+      (await app.request(`/api/bank/movements/${encodeURIComponent(ACCOUNT)}/99`)).status
+    ).toBe(404);
+  });
+
+  it('removes the raw copy when the import is rejected', () => {
+    service().importFile(bytes(response([element(1)])), 'first.json');
+    const dir = join(bankDataDir(), 'bank', 'icbc', 'movimientos');
+    const before = existsSync(dir) ? readdirSync(dir).length : 0;
+    const other = response([element(1, { accountNumber: '0002/00000002/02' })]);
+    expect(() => service().importAndStore(bytes(other))).toThrow('cuenta');
+    expect(existsSync(dir) ? readdirSync(dir).length : 0).toBe(before);
   });
 });
