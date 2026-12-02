@@ -101,8 +101,9 @@ Plan de trabajo organizado en fases progresivas, alternando features con tech de
 | - | Gráficos ingresos vs gastos (neto) e IVA ventas vs IVA compras (sin percepciones), cobertura de recibidos sin cargar | ✅ PR #229 |
 | #243 | Bronce de bancos: JSON de la API de ICBC, inmutable y con el origen de cada fila (`bank_imports`, `bank_movements`); los PDF viejos entran una vez, convertidos a JSON | ✅ PR #244 |
 | #246 | Plata de bancos: cada movimiento en líneas con clase, categoría y confianza; cuotas de préstamo en capital e interés, FCI como movimiento interno, cobros vinculados a su FCE con las retenciones por impuesto (constancias) y transferencias identificadas con la planilla manual. El ajuste por inflación sale como línea aparte | ✅ PR #247 |
-| #253 | Cruce banco ↔ planilla: no intercambiar pistas de igual monto (manda el CUIT de la planilla, `TR.` como desempate, contraparte de los PDF inferida de la cuenta destino) | 🔄 PR #254 |
+| #253 | Cruce banco ↔ planilla: no intercambiar pistas de igual monto (manda el CUIT de la planilla, `TR.` como desempate, contraparte de los PDF inferida de la cuenta destino) | ✅ PR #254 |
 | #251 | Banco en la app, corte 1: `/banco` de solo lectura (filtros en la URL, totales por clase, tabla por mes, detalle con bronce y plata) y "Cargar JSON" que guarda el crudo en `data/bank/icbc/movimientos/` y clasifica | ✅ PR #252 |
+| — | Banco: la cuenta viaja con guiones en la URL del detalle (Apache rechaza `%2F` con 404) | 🔄 PR #257 |
 | #212 | Crear factura desde archivo ya finalizado borra el archivo (copyFile origen = destino) | ✅ PR #214 |
 | #213 | Rediseñar comparación archivo ↔ esperada del pendiente | Pendiente |
 | #234 | Detalle con id sin prefijo da 500; total vacío se muestra como $0,00 | Pendiente |
