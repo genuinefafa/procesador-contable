@@ -12,3 +12,4 @@
 // Re-export everything for convenience
 export * from "./types/index.js";
 export * from "./validators/index.js";
+export * from "./bank/index.js";

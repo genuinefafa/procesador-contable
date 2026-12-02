@@ -3,6 +3,7 @@
  * Fictitious data only.
  */
 
+import { accountToPath } from '@shared/bank';
 import { describe, it, expect, beforeAll, beforeEach } from 'vitest';
 import { getRawDb } from '../../database/db.js';
 import { cleanupTestDb, resetTestDb, runTestMigrations } from '../../database/db-test.js';
@@ -26,7 +27,7 @@ function insertMovement(n: number, concept: string, amount: number, version = 1)
 }
 
 const put = (n: number, body: unknown) =>
-  app.request(`/api/bank/movements/${encodeURIComponent(ACCOUNT)}/${n}/lines`, {
+  app.request(`/api/bank/movements/${accountToPath(ACCOUNT)}/${n}/lines`, {
     method: 'PUT',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
@@ -242,7 +243,7 @@ describe('bank silver', () => {
     insertMovement(1, 'MANTENIMIENTO DE CUENTA', -100);
     await put(1, { lines: [{ class: 'expense', category: 'proveedores.otros', amount: -100 }] });
     runClassification();
-    const del = await app.request(`/api/bank/movements/${encodeURIComponent(ACCOUNT)}/1/lines`, {
+    const del = await app.request(`/api/bank/movements/${accountToPath(ACCOUNT)}/1/lines`, {
       method: 'DELETE',
     });
     expect(del.status).toBe(200);
@@ -252,7 +253,7 @@ describe('bank silver', () => {
     };
     expect(row).toEqual({ category: 'financieros.comisiones', origin: 'rule' });
     const missing = await app.request(
-      `/api/bank/movements/${encodeURIComponent(ACCOUNT)}/99/lines`,
+      `/api/bank/movements/${accountToPath(ACCOUNT)}/99/lines`,
       { method: 'DELETE' }
     );
     expect(missing.status).toBe(404);
