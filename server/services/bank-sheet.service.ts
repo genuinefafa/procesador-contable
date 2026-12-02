@@ -37,11 +37,15 @@ const dayNumber = (iso: string): number => Math.floor(Date.parse(`${iso}T00:00:0
 const trNumber = (s: string | null | undefined): string | null =>
   /TR\.(\d+)/.exec(s ?? '')?.[1] ?? null;
 
-/** Both sides carry a TR. number and they differ: never the same transfer. */
-function trConflict(row: SheetRow, m: SheetMovement): boolean {
+/**
+ * TR. number of the sheet's bank description against the bank concept: 0 same number,
+ * 2 both have one and they differ, 1 nothing to compare.
+ */
+function trSignal(row: SheetRow, m: SheetMovement): 0 | 1 | 2 {
   const a = trNumber(row.bankDescription);
   const b = trNumber(m.concept);
-  return a !== null && b !== null && a !== b;
+  if (a === null || b === null) return 1;
+  return a === b ? 0 : 2;
 }
 
 /**
@@ -63,8 +67,10 @@ function taxIdSignal(row: SheetRow, m: SheetMovement): 0 | 1 | 2 {
 /**
  * Pass 1: same amount to the cent. Pass 2 (what is left): amount within less than $1,
  * same sign (rows typed without cents: whole-peso rows only). Both need a date within +-5 days.
- * Rows whose TR. number differs from the movement's never pair. Pairs go from the closest
- * to the farthest: amount difference, then the tax id signal, then dates; each row is used
+ * The CUIT/DNI of the internal description is what the payments are ordered by, so it
+ * outranks the TR. number copied into the sheet: a row whose TR. number differs from the
+ * movement's pairs only if its CUIT/DNI matches the counterpart. Pairs go from the closest
+ * to the farthest: amount difference, tax id signal, TR. signal, dates; each row is used
  * once and each movement gets one row.
  */
 export function matchSheetRows(
@@ -78,7 +84,14 @@ export function matchSheetRows(
   const usedR = new Set<number>();
   const matches: Array<{ movement: SheetMovement; row: SheetRow; pass: 1 | 2 }> = [];
   for (const pass of [1, 2] as const) {
-    const pairs: Array<{ diff: number; signal: number; gap: number; mi: number; ri: number }> = [];
+    const pairs: Array<{
+      diff: number;
+      signal: number;
+      tr: number;
+      gap: number;
+      mi: number;
+      ri: number;
+    }> = [];
     movements.forEach((m, mi) => {
       if (usedM.has(mi)) return;
       const mc = toCents(m.amount);
@@ -96,13 +109,21 @@ export function matchSheetRows(
           return;
         }
         const gap = Math.abs(dayNumber(r.date) - dayNumber(m.date));
-        if (gap > SHEET_MATCH_DAYS || trConflict(r, m)) return;
-        pairs.push({ diff, signal: taxIdSignal(r, m), gap, mi, ri });
+        if (gap > SHEET_MATCH_DAYS) return;
+        const signal = taxIdSignal(r, m);
+        const tr = trSignal(r, m);
+        if (tr === 2 && signal !== 0) return;
+        pairs.push({ diff, signal, tr, gap, mi, ri });
       });
     });
     pairs.sort(
       (a, b) =>
-        a.diff - b.diff || a.signal - b.signal || a.gap - b.gap || a.mi - b.mi || a.ri - b.ri
+        a.diff - b.diff ||
+        a.signal - b.signal ||
+        a.tr - b.tr ||
+        a.gap - b.gap ||
+        a.mi - b.mi ||
+        a.ri - b.ri
     );
     for (const p of pairs) {
       if (usedM.has(p.mi) || usedR.has(p.ri)) continue;

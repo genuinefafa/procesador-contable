@@ -232,6 +232,45 @@ describe('sheet row matching', () => {
     expect(pairs(matchSheetRows(rows, [mv]).matches)).toEqual({ 1: 'FAC 0002-000000077' });
   });
 
+  it('the CUIT of the sheet outranks a TR. number copied into the wrong row', () => {
+    const r = (n: string, d: string): SheetRow => ({
+      ...row('2026-03-10', -100000),
+      bankDescription: `TR.${n} A 0001/00000009/01`,
+      description: d,
+    });
+    const movs = [
+      {
+        ...m(1, '2026-03-10', -1000),
+        concept: 'TR.100  A 0001/00000001/0',
+        counterpartTaxId: '20111111112',
+      },
+      {
+        ...m(2, '2026-03-10', -1000),
+        concept: 'TR.200  A 0001/00000002/0',
+        counterpartTaxId: '27222222223',
+      },
+    ];
+    // each row carries the other transfer's TR. number
+    const { matches } = matchSheetRows(
+      [r('200', 'Sueldo 20111111112'), r('100', 'Sueldo DNI 22222222')],
+      movs
+    );
+    expect(pairs(matches)).toEqual({
+      1: 'TR.200 A 0001/00000009/01',
+      2: 'TR.100 A 0001/00000009/01',
+    });
+  });
+
+  it('with no CUIT to compare, the TR. number breaks the tie before the date', () => {
+    const r = (date: string, n: string): SheetRow => ({
+      ...row(date, -100000),
+      bankDescription: `TR.${n} A 0001/00000009/01`,
+    });
+    const mv = { ...m(1, '2026-03-10', -1000), concept: 'TR.100  A 0001/00000001/0' };
+    const { matches } = matchSheetRows([r('2026-03-10', ''), r('2026-03-12', '100')], [mv]);
+    expect(pairs(matches)).toEqual({ 1: 'TR.100 A 0001/00000009/01' });
+  });
+
   it('a CUIT mismatch lowers the priority but still pairs when nothing else fits', () => {
     const r = { ...row('2026-03-12', -100000), description: 'pago 20999999999' };
     const mv = { ...m(1, '2026-03-10', -1000), counterpartTaxId: '20123456789' };
