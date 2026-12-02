@@ -154,3 +154,6 @@ eng.traineddata
 .claude/settings.local.json
 .claude/worktrees/
 .claude/scheduled_tasks.lock
+
+# CLAUDE.md vive en genuinefafa/ai-context y se symlinkea con global/install-claude-md.sh
+/CLAUDE.md
