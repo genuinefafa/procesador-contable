@@ -64,6 +64,28 @@ function taxIdSignal(row: SheetRow, m: SheetMovement): 0 | 1 | 2 {
   return hit ? 0 : 2;
 }
 
+const destination = (concept: string | null | undefined): string | null =>
+  / A (\d{4}\/\d{8})/.exec(concept ?? '')?.[1] ?? null;
+
+/**
+ * Old PDF movements have no counterpart, but their concept names the destination account
+ * (`TR.123  A 0529/01110587`). Fill the counterpart from the movements that do have one
+ * for that account, only when they all agree on a single tax id. For matching only.
+ */
+export function inferCounterparts<T extends SheetMovement>(movements: T[]): T[] {
+  const owners = new Map<string, Set<string>>();
+  for (const m of movements) {
+    const d = destination(m.concept);
+    if (!d || !m.counterpartTaxId) continue;
+    owners.set(d, (owners.get(d) ?? new Set()).add(m.counterpartTaxId));
+  }
+  return movements.map((m) => {
+    if (m.counterpartTaxId) return m;
+    const set = owners.get(destination(m.concept) ?? '');
+    return set?.size === 1 ? { ...m, counterpartTaxId: [...set][0]! } : m;
+  });
+}
+
 /**
  * Pass 1: same amount to the cent. Pass 2 (what is left): amount within less than $1,
  * same sign (rows typed without cents: whole-peso rows only). Both need a date within +-5 days.
@@ -200,7 +222,7 @@ export interface SheetImportReport {
 export async function importSheetHints(path: string, persist = true): Promise<SheetImportReport> {
   const bytes = readFileSync(path);
   const rows = await readSheetRows(bytes);
-  const movements = new BankRepository().listMovements();
+  const movements = inferCounterparts(new BankRepository().listMovements());
   const { matches, unmatchedRows } = matchSheetRows(rows, movements);
   const sha256 = createHash('sha256').update(bytes).digest('hex');
   const sourceFile = basename(path);

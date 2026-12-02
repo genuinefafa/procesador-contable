@@ -11,7 +11,12 @@ import {
   type ClassifiableMovement,
   type SheetHintInput,
 } from '../../../services/bank-classify.service.js';
-import { matchSheetRows, type SheetRow } from '../../../services/bank-sheet.service.js';
+import {
+  inferCounterparts,
+  matchSheetRows,
+  type SheetMovement,
+  type SheetRow,
+} from '../../../services/bank-sheet.service.js';
 
 const ACCOUNT = '0001/00000001/01';
 let n = 0;
@@ -290,5 +295,64 @@ describe('confidence', () => {
       invoices: [],
     });
     expect([...generic.lines.values()][0]?.[0]?.confidence).toBe('high');
+  });
+});
+
+describe('counterparts for old PDF movements', () => {
+  const m = (
+    tn: number,
+    concept: string,
+    counterpartTaxId: string | null = null
+  ): SheetMovement => ({
+    account: ACCOUNT,
+    transactionNumber: tn,
+    date: '2026-03-10',
+    amount: -1000,
+    concept,
+    counterpartTaxId,
+  });
+
+  it('takes the tax id of the destination account from movements that have one', () => {
+    const out = inferCounterparts([
+      m(1, 'TR.100 A 0001/00000001/01', '20111111112'),
+      m(2, 'TR.101 A 0001/00000002/01', '27222222223'),
+      m(3, 'TR.102 A 0001/00000003/01', '30333333334'),
+      m(4, 'TR.103 A 0001/00000003/01', '30444444445'),
+      m(5, 'TR.50  A 0001/00000001'), // cut at 27 characters
+      m(6, 'TR.51  A 0001/00000003'), // two owners: unknown
+      m(7, 'TR.52  A 0001/00000009'), // never seen
+    ]);
+    expect(out.map((x) => x.counterpartTaxId)).toEqual([
+      '20111111112',
+      '27222222223',
+      '30333333334',
+      '30444444445',
+      '20111111112',
+      null,
+      null,
+    ]);
+  });
+
+  it('lets the sheet CUIT fix a rotation between same-amount PDF transfers', () => {
+    const movs = inferCounterparts([
+      m(1, 'TR.100 A 0001/00000001/01', '20111111112'),
+      m(2, 'TR.101 A 0001/00000002/01', '27222222223'),
+      { ...m(3, 'TR.50  A 0001/00000001'), date: '2020-09-30' },
+      { ...m(4, 'TR.51  A 0001/00000002'), date: '2020-09-30' },
+    ]).slice(2);
+    const r = (n: string, d: string): SheetRow => ({
+      date: '2020-09-30',
+      cents: -100000,
+      description: d,
+      bankDescription: `TR.${n} A 0001/00000009/01`,
+      cat: null,
+    });
+    const { matches } = matchSheetRows(
+      [r('50', 'Retorno 27222222223'), r('51', 'Retorno 20111111112')],
+      movs
+    );
+    expect(
+      Object.fromEntries(matches.map((x) => [x.movement.transactionNumber, x.row.description]))
+    ).toEqual({ 3: 'Retorno 20111111112', 4: 'Retorno 27222222223' });
   });
 });
