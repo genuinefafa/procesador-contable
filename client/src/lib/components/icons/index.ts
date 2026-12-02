@@ -60,6 +60,8 @@ export {
   Package,
   Inbox,
   ChartColumn,
+  Landmark,
+  FileUp,
 
   // Balance
   Scale,

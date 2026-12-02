@@ -1,7 +1,15 @@
 <script lang="ts">
   import { page } from '$app/stores';
   import '$lib/components/ui/tokens.css';
-  import { Home, ChartColumn, ClipboardList, Users, Menu, User } from '$lib/components/icons';
+  import {
+    Home,
+    ChartColumn,
+    ClipboardList,
+    Users,
+    Menu,
+    User,
+    Landmark,
+  } from '$lib/components/icons';
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   type NavItem = {
@@ -17,6 +25,7 @@
     { href: '/reportes', label: 'Reportes', icon: ChartColumn },
     { href: '/comprobantes', label: 'Comprobantes', icon: ClipboardList },
     { href: '/emisores', label: 'Emisores', icon: Users },
+    { href: '/banco', label: 'Banco', icon: Landmark },
   ];
 
   let railExpanded = $state(false);

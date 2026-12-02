@@ -4,6 +4,7 @@
    * Stateless: reports the new period key through `onchange`.
    */
   import Button from '$lib/components/ui/Button.svelte';
+  import FilterSelect from '$lib/components/ui/FilterSelect.svelte';
   import {
     buildPeriodKey,
     changePeriodKind,
@@ -18,9 +19,11 @@
     onchange: (key: string) => void;
     /** Overridable for tests */
     now?: Date;
+    /** First year offered; by default the last six years */
+    minYear?: number;
   }
 
-  let { period, onchange, now = new Date() }: Props = $props();
+  let { period, onchange, now = new Date(), minYear }: Props = $props();
 
   const parsed = $derived(
     parsePeriod(period) ?? { kind: 'year' as PeriodKind, year: now.getFullYear() }
@@ -35,9 +38,16 @@
   // Current year back five years, always including the selected one
   const years = $derived.by(() => {
     const current = now.getFullYear();
-    const list = Array.from({ length: 6 }, (_, i) => current - i);
+    const length = minYear != null ? Math.max(1, current - minYear + 1) : 6;
+    const list = Array.from({ length }, (_, i) => current - i);
     if (!list.includes(parsed.year)) list.push(parsed.year);
     return list.sort((a, b) => b - a);
+  });
+
+  const QUARTERS = [1, 2, 3, 4].map((q) => ({ value: String(q), label: `${q}.º trimestre` }));
+  const MONTHS = Array.from({ length: 12 }, (_, i) => {
+    const name = monthName(i + 1);
+    return { value: String(i + 1), label: name.charAt(0).toUpperCase() + name.slice(1) };
   });
 
   function update(next: ParsedPeriod) {
@@ -59,44 +69,26 @@
   </div>
 
   <div class="values">
-    <label class="field">
-      <span class="visually-hidden">Año</span>
-      <select
-        value={parsed.year}
-        onchange={(e) =>
-          update({ ...parsed, year: Number((e.currentTarget as HTMLSelectElement).value) })}
-      >
-        {#each years as y (y)}
-          <option value={y}>{y}</option>
-        {/each}
-      </select>
-    </label>
+    <FilterSelect
+      label="Año"
+      options={years.map((y) => ({ value: String(y), label: String(y) }))}
+      value={String(parsed.year)}
+      onchange={(v) => v && update({ ...parsed, year: Number(v) })}
+    />
     {#if parsed.kind === 'quarter'}
-      <label class="field">
-        <span class="visually-hidden">Trimestre</span>
-        <select
-          value={parsed.quarter}
-          onchange={(e) =>
-            update({ ...parsed, quarter: Number((e.currentTarget as HTMLSelectElement).value) })}
-        >
-          {#each [1, 2, 3, 4] as q (q)}
-            <option value={q}>{q}.º trimestre</option>
-          {/each}
-        </select>
-      </label>
+      <FilterSelect
+        label="Trimestre"
+        options={QUARTERS}
+        value={String(parsed.quarter)}
+        onchange={(v) => v && update({ ...parsed, quarter: Number(v) })}
+      />
     {:else if parsed.kind === 'month'}
-      <label class="field">
-        <span class="visually-hidden">Mes</span>
-        <select
-          value={parsed.month}
-          onchange={(e) =>
-            update({ ...parsed, month: Number((e.currentTarget as HTMLSelectElement).value) })}
-        >
-          {#each Array.from({ length: 12 }, (_, i) => i + 1) as m (m)}
-            <option value={m}>{monthName(m)}</option>
-          {/each}
-        </select>
-      </label>
+      <FilterSelect
+        label="Mes"
+        options={MONTHS}
+        value={String(parsed.month)}
+        onchange={(v) => v && update({ ...parsed, month: Number(v) })}
+      />
     {/if}
   </div>
 </div>
@@ -118,35 +110,5 @@
     display: flex;
     flex-wrap: wrap;
     gap: var(--spacing-3);
-  }
-
-  .field {
-    display: flex;
-  }
-
-  .visually-hidden {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip: rect(0 0 0 0);
-    white-space: nowrap;
-  }
-
-  select {
-    font-family: var(--font-sans);
-    font-size: var(--font-size-sm);
-    padding: var(--spacing-1) var(--spacing-3);
-    min-height: var(--spacing-8);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-base);
-    background: var(--color-surface);
-    color: var(--color-text-primary);
-    text-transform: capitalize;
-  }
-
-  select:focus-visible {
-    outline: 2px solid var(--color-primary-500);
-    outline-offset: 1px;
   }
 </style>
