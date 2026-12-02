@@ -367,9 +367,7 @@ describe('bronze import', () => {
     const detail = await app.request(`/api/bank/movements/${accountToPath(ACCOUNT)}/1`);
     expect(detail.status).toBe(200);
     // Legacy %2F form keeps working
-    const legacy = await app.request(
-      `/api/bank/movements/${encodeURIComponent(ACCOUNT)}/1`
-    );
+    const legacy = await app.request(`/api/bank/movements/${encodeURIComponent(ACCOUNT)}/1`);
     expect(legacy.status).toBe(200);
     expect(await detail.json()).toMatchObject({
       success: true,
@@ -383,9 +381,9 @@ describe('bronze import', () => {
         ],
       },
     });
-    expect(
-      (await app.request(`/api/bank/movements/${accountToPath(ACCOUNT)}/99`)).status
-    ).toBe(404);
+    expect((await app.request(`/api/bank/movements/${accountToPath(ACCOUNT)}/99`)).status).toBe(
+      404
+    );
   });
 
   it('removes the raw copy when the import is rejected', () => {

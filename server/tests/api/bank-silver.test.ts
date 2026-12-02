@@ -252,10 +252,9 @@ describe('bank silver', () => {
       origin: string;
     };
     expect(row).toEqual({ category: 'financieros.comisiones', origin: 'rule' });
-    const missing = await app.request(
-      `/api/bank/movements/${accountToPath(ACCOUNT)}/99/lines`,
-      { method: 'DELETE' }
-    );
+    const missing = await app.request(`/api/bank/movements/${accountToPath(ACCOUNT)}/99/lines`, {
+      method: 'DELETE',
+    });
     expect(missing.status).toBe(404);
   });
 
