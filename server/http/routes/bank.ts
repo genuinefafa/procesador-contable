@@ -4,6 +4,8 @@
 
 import { Hono } from 'hono';
 
+import { accountFromPath } from '@shared/bank';
+
 import {
   BankLinesParamsSchema,
   BankLinesPutSchema,
@@ -118,14 +120,16 @@ bankRouter.get('/movements', (c) => {
   return c.json({ success: true, count: movements.length, movements });
 });
 
-// GET /api/bank/movements/:account/:transactionNumber: every version with its
+// GET /api/bank/movements/:account/:transactionNumber (account with dashes instead
+// of slashes, e.g. 0001-00000001-01; legacy %2F still accepted): every version with its
 // import, the current lines with what they link to, and the sheet hint.
 bankRouter.get('/movements/:account/:transactionNumber', (c) => {
   const params = BankLinesParamsSchema.safeParse(c.req.param());
   if (!params.success) {
     return c.json(formatZodError(params.error), 400);
   }
-  const { account, transactionNumber } = params.data;
+  const { transactionNumber } = params.data;
+  const account = accountFromPath(params.data.account);
   const bronze = new BankRepository();
   const versions = bronze
     .listMovements({ allVersions: true })
@@ -219,13 +223,14 @@ bankRouter.get('/categories', (c) =>
   })
 );
 
-// PUT /api/bank/movements/:account/:transactionNumber/lines (account URL-encoded)
+// PUT /api/bank/movements/:account/:transactionNumber/lines (account with dashes, see GET)
 bankRouter.put('/movements/:account/:transactionNumber/lines', async (c) => {
   const params = BankLinesParamsSchema.safeParse(c.req.param());
   if (!params.success) {
     return c.json(formatZodError(params.error), 400);
   }
-  const { account, transactionNumber } = params.data;
+  const { transactionNumber } = params.data;
+  const account = accountFromPath(params.data.account);
   const body: unknown = await c.req.json().catch(() => null);
   const parsed = BankLinesPutSchema.safeParse(body);
   if (!parsed.success) {
@@ -309,13 +314,14 @@ bankRouter.post('/classify', (c) => {
   return c.json({ success: true, persisted: true, summary });
 });
 
-// DELETE /api/bank/movements/:account/:transactionNumber/lines: back to automatic
+// DELETE /api/bank/movements/:account/:transactionNumber/lines (account with dashes): back to automatic
 bankRouter.delete('/movements/:account/:transactionNumber/lines', (c) => {
   const params = BankLinesParamsSchema.safeParse(c.req.param());
   if (!params.success) {
     return c.json(formatZodError(params.error), 400);
   }
-  const { account, transactionNumber } = params.data;
+  const { transactionNumber } = params.data;
+  const account = accountFromPath(params.data.account);
   const exists = new BankRepository()
     .listMovements()
     .some((m) => m.account === account && m.transactionNumber === transactionNumber);

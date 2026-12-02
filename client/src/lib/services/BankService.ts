@@ -3,6 +3,7 @@
  * fixed class/category catalog.
  */
 
+import { accountToPath } from '@shared/bank';
 import type { ApiResult } from './ComprobanteService';
 import type {
   BankCatalog,
@@ -44,7 +45,7 @@ class BankService {
   ): Promise<ApiResult<BankMovementDetail>> {
     try {
       const response = await fetch(
-        `/api/bank/movements/${encodeURIComponent(account)}/${transactionNumber}`
+        `/api/bank/movements/${accountToPath(account)}/${transactionNumber}`
       );
       if (!response.ok) {
         return {
