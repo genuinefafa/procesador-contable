@@ -24,6 +24,9 @@ export interface SheetMovement {
   transactionNumber: number;
   date: string;
   amount: number;
+  /** Bank concept; old PDF concepts are cut at 27 characters but keep the TR. number. */
+  concept?: string | null;
+  counterpartTaxId?: string | null; // digits only
 }
 
 export const SHEET_MATCH_DAYS = 5;
@@ -31,11 +34,66 @@ export const SHEET_MATCH_DAYS = 5;
 const DAY = 86_400_000;
 const dayNumber = (iso: string): number => Math.floor(Date.parse(`${iso}T00:00:00Z`) / DAY);
 
+const trNumber = (s: string | null | undefined): string | null =>
+  /TR\.(\d+)/.exec(s ?? '')?.[1] ?? null;
+
+/**
+ * TR. number of the sheet's bank description against the bank concept: 0 same number,
+ * 2 both have one and they differ, 1 nothing to compare.
+ */
+function trSignal(row: SheetRow, m: SheetMovement): 0 | 1 | 2 {
+  const a = trNumber(row.bankDescription);
+  const b = trNumber(m.concept);
+  if (a === null || b === null) return 1;
+  return a === b ? 0 : 2;
+}
+
+/**
+ * Tax id signal of the internal description against the counterpart: 0 a CUIT (11 digits)
+ * or a DNI (7-8 digits, inside the CUIT) matches, 2 it has ids and none matches, 1 nothing
+ * to compare. A mismatch lowers the priority; it does not discard the pair.
+ */
+function taxIdSignal(row: SheetRow, m: SheetMovement): 0 | 1 | 2 {
+  const cuit = m.counterpartTaxId;
+  // 9-10 digits (invoice numbers and the like) are neither
+  const ids = (row.description ?? '').match(/\b(\d{11}|\d{7,8})\b/g);
+  if (!cuit || !ids) return 1;
+  const hit = ids.some(
+    (i) => i === cuit || (i.length <= 8 && i.padStart(8, '0') === cuit.slice(2, 10))
+  );
+  return hit ? 0 : 2;
+}
+
+const destination = (concept: string | null | undefined): string | null =>
+  / A (\d{4}\/\d{8})/.exec(concept ?? '')?.[1] ?? null;
+
+/**
+ * Old PDF movements have no counterpart, but their concept names the destination account
+ * (`TR.123  A 0529/01110587`). Fill the counterpart from the movements that do have one
+ * for that account, only when they all agree on a single tax id. For matching only.
+ */
+export function inferCounterparts<T extends SheetMovement>(movements: T[]): T[] {
+  const owners = new Map<string, Set<string>>();
+  for (const m of movements) {
+    const d = destination(m.concept);
+    if (!d || !m.counterpartTaxId) continue;
+    owners.set(d, (owners.get(d) ?? new Set()).add(m.counterpartTaxId));
+  }
+  return movements.map((m) => {
+    if (m.counterpartTaxId) return m;
+    const set = owners.get(destination(m.concept) ?? '');
+    return set?.size === 1 ? { ...m, counterpartTaxId: [...set][0]! } : m;
+  });
+}
+
 /**
  * Pass 1: same amount to the cent. Pass 2 (what is left): amount within less than $1,
  * same sign (rows typed without cents: whole-peso rows only). Both need a date within +-5 days.
- * Pairs go from the closest to the farthest (amount difference first in pass 2, then
- * dates): each row is used once and each movement gets one row.
+ * The CUIT/DNI of the internal description is what the payments are ordered by, so it
+ * outranks the TR. number copied into the sheet: a row whose TR. number differs from the
+ * movement's pairs only if its CUIT/DNI matches the counterpart. Pairs go from the closest
+ * to the farthest: amount difference, tax id signal, TR. signal, dates; each row is used
+ * once and each movement gets one row.
  */
 export function matchSheetRows(
   rows: SheetRow[],
@@ -48,7 +106,14 @@ export function matchSheetRows(
   const usedR = new Set<number>();
   const matches: Array<{ movement: SheetMovement; row: SheetRow; pass: 1 | 2 }> = [];
   for (const pass of [1, 2] as const) {
-    const pairs: Array<{ diff: number; gap: number; mi: number; ri: number }> = [];
+    const pairs: Array<{
+      diff: number;
+      signal: number;
+      tr: number;
+      gap: number;
+      mi: number;
+      ri: number;
+    }> = [];
     movements.forEach((m, mi) => {
       if (usedM.has(mi)) return;
       const mc = toCents(m.amount);
@@ -66,10 +131,22 @@ export function matchSheetRows(
           return;
         }
         const gap = Math.abs(dayNumber(r.date) - dayNumber(m.date));
-        if (gap <= SHEET_MATCH_DAYS) pairs.push({ diff, gap, mi, ri });
+        if (gap > SHEET_MATCH_DAYS) return;
+        const signal = taxIdSignal(r, m);
+        const tr = trSignal(r, m);
+        if (tr === 2 && signal !== 0) return;
+        pairs.push({ diff, signal, tr, gap, mi, ri });
       });
     });
-    pairs.sort((a, b) => a.diff - b.diff || a.gap - b.gap || a.mi - b.mi || a.ri - b.ri);
+    pairs.sort(
+      (a, b) =>
+        a.diff - b.diff ||
+        a.signal - b.signal ||
+        a.tr - b.tr ||
+        a.gap - b.gap ||
+        a.mi - b.mi ||
+        a.ri - b.ri
+    );
     for (const p of pairs) {
       if (usedM.has(p.mi) || usedR.has(p.ri)) continue;
       usedM.add(p.mi);
@@ -145,7 +222,7 @@ export interface SheetImportReport {
 export async function importSheetHints(path: string, persist = true): Promise<SheetImportReport> {
   const bytes = readFileSync(path);
   const rows = await readSheetRows(bytes);
-  const movements = new BankRepository().listMovements();
+  const movements = inferCounterparts(new BankRepository().listMovements());
   const { matches, unmatchedRows } = matchSheetRows(rows, movements);
   const sha256 = createHash('sha256').update(bytes).digest('hex');
   const sourceFile = basename(path);
