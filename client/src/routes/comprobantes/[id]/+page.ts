@@ -1,10 +1,13 @@
 import type { PageLoad } from './$types';
-import { redirect } from '@sveltejs/kit';
+import { error, redirect } from '@sveltejs/kit';
 import type { Final, Expected, FileData, Match, Comprobante } from '$lib/types/comprobante';
 
 export const load: PageLoad = async ({ fetch, params }) => {
-  const [idType, idVal] = params.id.split(':');
-  const id = parseInt(idVal, 10);
+  const match = /^(factura|expected|file|pending):([0-9]+)$/.exec(params.id);
+  if (!match) error(404, 'Comprobante no encontrado');
+  const [, idType, idVal] = match;
+  const id = Number(idVal);
+  if (!Number.isSafeInteger(id) || id <= 0) error(404, 'Comprobante no encontrado');
 
   let comprobante: Comprobante | null = null;
   let categories: Array<{ id: number; key: string; description: string }> = [];
@@ -23,6 +26,9 @@ export const load: PageLoad = async ({ fetch, params }) => {
   try {
     if (idType === 'factura') {
       const res = await fetch(`/api/invoices/${id}`);
+      if (!res.ok && res.status !== 404) {
+        throw new Error('No se pudo cargar el comprobante');
+      }
       if (res.ok) {
         const data = await res.json();
         const base = data.invoice || data;
@@ -134,6 +140,9 @@ export const load: PageLoad = async ({ fetch, params }) => {
       }
 
       const res = await fetch(`/api/expected-invoices`);
+      if (!res.ok && res.status !== 404) {
+        throw new Error('No se pudo cargar el comprobante');
+      }
       if (res.ok) {
         const data = await res.json();
         const exp = (data.invoices || []).find((e: any) => e.id === id);
@@ -168,6 +177,9 @@ export const load: PageLoad = async ({ fetch, params }) => {
       // Soportar tanto 'file:N' (nuevo) como 'pending:N' (legacy)
       // Usar endpoint /api/files
       const res = await fetch(`/api/files/${id}`);
+      if (!res.ok && res.status !== 404) {
+        throw new Error('No se pudo cargar el comprobante');
+      }
       if (res.ok) {
         const response = await res.json();
         const data = response.file;
@@ -273,10 +285,11 @@ export const load: PageLoad = async ({ fetch, params }) => {
       throw e; // Re-lanzar redirect
     }
     console.error('Error loading comprobante:', e);
+    throw e;
   }
 
   if (!comprobante) {
-    throw new Error(`Comprobante no encontrado: ${params.id}`);
+    error(404, 'Comprobante no encontrado');
   }
 
   return { comprobante, categories };

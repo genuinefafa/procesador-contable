@@ -101,7 +101,7 @@ export interface Invoice {
   pointOfSale: number;
   invoiceNumber: number;
   fullInvoiceNumber: string; // Computed: "type-pv-num"
-  total: number;
+  total: number | null;
   currency: Currency;
   fileId?: number; // FK a files - fuente de verdad para rutas
   createdAt: Date;
@@ -120,7 +120,7 @@ export class InvoiceRepository implements IInvoiceRepository {
       pointOfSale: row.puntoVenta,
       invoiceNumber: row.numeroComprobante,
       fullInvoiceNumber,
-      total: row.total || 0,
+      total: row.total,
       currency: row.moneda || 'ARS',
       fileId: row.fileId || undefined,
       createdAt: row.createdAt ? new Date(row.createdAt) : new Date(),

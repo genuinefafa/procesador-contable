@@ -93,7 +93,7 @@ export interface Invoice {
   pointOfSale: number;
   invoiceNumber: number;
   fullInvoiceNumber: string; // "A-0001-00000123"
-  total: number;
+  total: number | null;
   currency: Currency;
   fileId?: number; // FK a files - fuente de verdad para rutas
   createdAt: Date;

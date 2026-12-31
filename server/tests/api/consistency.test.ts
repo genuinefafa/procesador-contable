@@ -68,7 +68,7 @@ function insertInvoice(opts: {
   categoryId?: number | null;
   expectedId?: number | null;
   fileId?: number | null;
-  total?: number;
+  total?: number | null;
   date?: string;
 }): number {
   return Number(
@@ -83,7 +83,7 @@ function insertInvoice(opts: {
         CUIT,
         opts.date ?? '2026-03-10',
         nextNumber++,
-        opts.total ?? 121,
+        opts.total === undefined ? 121 : opts.total,
         opts.categoryId ?? null,
         opts.expectedId ?? null,
         opts.fileId ?? null
@@ -108,6 +108,17 @@ describe('/api/reconciliation/consistency', () => {
   it('validates the id and returns 404 for an unknown invoice', async () => {
     expect((await app.request(`${BASE}/abc`)).status).toBe(400);
     expect((await app.request(`${BASE}/9999`)).status).toBe(404);
+  });
+
+  it.each([null, 0, 121])('preserves the stored invoice total %s in the detail', async (total) => {
+    const id = insertInvoice({ total, expectedId: insertExpected({ total: 200 }) });
+    const detail = await app.request(`/api/invoices/${id}`);
+    expect(detail.status).toBe(200);
+    const body = (await detail.json()) as Any;
+    const consistency = (await (await app.request(`${BASE}/${id}`)).json()) as Any;
+    const divergence = consistency.divergences.find((d: Any) => d.field === 'total');
+    expect(body.invoice.total).toBe(total);
+    expect(divergence.invoiceValue).toBe(total);
   });
 
   it('returns an empty list without links', async () => {

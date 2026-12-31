@@ -81,12 +81,11 @@
   };
 
   function label(field: ConsistencyField, value: string | number | null): string {
+    if (field === 'total') return formatCurrency(value === null ? null : Number(value));
     if (value === null) return field === 'category' ? 'Sin categoría' : 'Sin dato';
     switch (field) {
       case 'category':
         return categories.find((c) => c.id === value)?.description ?? `Categoría #${value}`;
-      case 'total':
-        return formatCurrency(Number(value));
       case 'date':
         return formatDateISO(String(value).slice(0, 10));
       case 'type':
